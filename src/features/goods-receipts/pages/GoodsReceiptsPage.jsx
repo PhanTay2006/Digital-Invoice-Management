@@ -8,6 +8,7 @@ export default function GoodsReceiptsPage() {
   const [grns, setGrns] = useState([])
   const [pos, setPos] = useState([])
   const [filterStatus, setFilterStatus] = useState('')
+  const [filterSupplier, setFilterSupplier] = useState('')
   const [sortBy, setSortBy] = useState('date_desc')
   const [selectedGrn, setSelectedGrn] = useState(null)
   const [msg, setMsg] = useState(null)
@@ -361,10 +362,25 @@ export default function GoodsReceiptsPage() {
   const tongFormTuChoi = dongKho.reduce((s, d) => s + (Number(d.so_tu_choi) || 0), 0)
   const tongFormGiaTri = dongKho.reduce((s, d) => s + (Number(d.so_dat) || 0) * (Number(d.don_gia) || 0), 0)
 
+  const grnSupplierOptions = useMemo(() => {
+    const names = new Set()
+    for (const g of grns) {
+      if (g.ten_ncc) names.add(g.ten_ncc)
+    }
+    for (const p of pos) {
+      if (p.ten_ncc) names.add(p.ten_ncc)
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'vi'))
+  }, [grns, pos])
+
   const displayedGrns = useMemo(() => {
     const statusOrderPending = { PARTIAL: 0, CONFIRMED: 1 }
     const statusOrderDone = { CONFIRMED: 0, PARTIAL: 1 }
-    const filtered = filterStatus ? grns.filter((g) => g.trang_thai === filterStatus) : [...grns]
+    const filtered = grns.filter((g) => {
+      if (filterStatus && g.trang_thai !== filterStatus) return false
+      if (filterSupplier && (g.ten_ncc || '') !== filterSupplier) return false
+      return true
+    })
     filtered.sort((a, b) => {
       if (sortBy === 'status_pending') {
         const diff = (statusOrderPending[a.trang_thai] ?? 9) - (statusOrderPending[b.trang_thai] ?? 9)
@@ -393,7 +409,7 @@ export default function GoodsReceiptsPage() {
       return Number(b.id) - Number(a.id)
     })
     return filtered
-  }, [grns, filterStatus, sortBy])
+  }, [grns, filterStatus, filterSupplier, sortBy])
 
   return (
     <section className="module-page">
@@ -402,6 +418,18 @@ export default function GoodsReceiptsPage() {
           <h1>Quản lý Phiếu nhập kho (GRN)</h1>
         </div>
         <div className="heading-actions" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <select
+            className="period-select"
+            value={filterSupplier}
+            onChange={(e) => setFilterSupplier(e.target.value)}
+            style={{ maxWidth: 240 }}
+          >
+            <option value="">Tất cả công ty / NCC</option>
+            {grnSupplierOptions.map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
+
           <select
             className="period-select"
             value={filterStatus}

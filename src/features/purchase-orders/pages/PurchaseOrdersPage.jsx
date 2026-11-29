@@ -25,6 +25,7 @@ export default function PurchaseOrdersPage() {
   const [suppliers, setSuppliers] = useState([])
   const [companyInfo, setCompanyInfo] = useState({ ...DEFAULT_COMPANY_INFO })
   const [filterStatus, setFilterStatus] = useState('')
+  const [filterSupplier, setFilterSupplier] = useState('')
   const [sortBy, setSortBy] = useState('date_desc')
   const [selectedPo, setSelectedPo] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -190,7 +191,11 @@ export default function PurchaseOrdersPage() {
   }
 
   const displayedPos = useMemo(() => {
-    const base = filterStatus ? pos.filter((p) => p.trang_thai === filterStatus) : [...pos]
+    const base = pos.filter((p) => {
+      if (filterStatus && p.trang_thai !== filterStatus) return false
+      if (filterSupplier && Number(p.nha_cung_cap_id) !== Number(filterSupplier)) return false
+      return true
+    })
     const openOrder = { OPEN: 0, PARTIALLY_RECEIVED: 1, CLOSED: 2, CANCELLED: 3 }
     const closedOrder = { CLOSED: 0, PARTIALLY_RECEIVED: 1, OPEN: 2, CANCELLED: 3 }
 
@@ -225,7 +230,7 @@ export default function PurchaseOrdersPage() {
     })
 
     return base
-  }, [pos, filterStatus, sortBy])
+  }, [pos, filterStatus, filterSupplier, sortBy])
 
   return (
     <section className="module-page">
@@ -234,6 +239,18 @@ export default function PurchaseOrdersPage() {
           <h1>Quản lý Đơn đặt hàng (PO)</h1>
         </div>
         <div className="heading-actions" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <select
+            className="period-select"
+            value={filterSupplier}
+            onChange={(e) => setFilterSupplier(e.target.value)}
+            style={{ maxWidth: 240 }}
+          >
+            <option value="">Tất cả công ty / NCC</option>
+            {suppliers.map((s) => (
+              <option key={s.id} value={s.id}>{s.ten}</option>
+            ))}
+          </select>
+
           <select
             className="period-select"
             value={filterStatus}
