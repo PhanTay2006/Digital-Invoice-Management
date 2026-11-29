@@ -87,6 +87,26 @@ def test_buoc_c_so_luong_khong_dung_sai_va_partial():
     assert r_partial["ket_qua"] == "PARTIAL"
 
 
+def test_buoc_c_luy_ke_hoa_don_da_doi_soat():
+    dpo_1000 = {10: {"so_luong_dat": D("1000"), "don_gia": D("100000")}}
+    # Đợt 1 đã RECONCILED 500, Đợt 2 xuất 500 khi kho đủ 1000 -> MATCHED
+    hd_d2, dong_d2 = _mk_hd(don_gia=100000, sl=500)
+    r_ok = doi_soat(hd_d2, dong_d2, PO_HH, dpo_1000, {10: D("1000")}, CFG, cong_ty=DEFAULT_COMPANY_INFO, da_doi_soat_luy_ke={10: D("500")})
+    assert r_ok["ket_qua"] == "MATCHED"
+
+    # Đợt 1 đã RECONCILED 500, Đợt 2 xuất 600 (tổng 1100 > 1000 PO) -> MISMATCH ở bước c
+    hd_over, dong_over = _mk_hd(don_gia=100000, sl=600)
+    r_over = doi_soat(hd_over, dong_over, PO_HH, dpo_1000, {10: D("1000")}, CFG, cong_ty=DEFAULT_COMPANY_INFO, da_doi_soat_luy_ke={10: D("500")})
+    assert r_over["ket_qua"] == "MISMATCH"
+    assert [b["ma_buoc"] for b in r_over["chi_tiet_buoc"] if not b["dat"]] == ["c"]
+
+    # Kho mới đạt 500, Đợt 1 đã RECONCILED 500, xuất thêm 100 -> MISMATCH ở bước c
+    hd_more, dong_more = _mk_hd(don_gia=100000, sl=100)
+    r_more = doi_soat(hd_more, dong_more, PO_HH, dpo_1000, {10: D("500")}, CFG, cong_ty=DEFAULT_COMPANY_INFO, da_doi_soat_luy_ke={10: D("500")})
+    assert r_more["ket_qua"] == "MISMATCH"
+    assert [b["ma_buoc"] for b in r_more["chi_tiet_buoc"] if not b["dat"]] == ["c"]
+
+
 def test_buoc_e_tien_coc_va_cong_thuc_tong_tien():
     po_coc = {**PO_HH, "tien_coc": D("20000000")}
     # Trừ đúng cọc 20tr
@@ -124,7 +144,7 @@ def test_buoc_f_chuan_hoa_ten_cong_ty_va_grn():
 
 def test_toan_bo_24_pdf_mau_ton_tai():
     all_pdfs = sorted(PDF_ROOT.glob("0*/*.pdf"))
-    assert len(all_pdfs) == 24
+    assert len(all_pdfs) == 25
 
 
 def test_parse_3_phieu_nhap_kho_dung():
@@ -175,6 +195,7 @@ def test_parse_4_phieu_nhap_kho_sai():
     ("HD_DUNG_01_KhopTuyetDoi_3Chieu_PO101.pdf", "00015801", "PO-2026-101", D("110000000"), D("0")),
     ("HD_DUNG_02_LechNhoTrongDungSai_1.5Pct_TruCoc_PO103.pdf", "00015802", "PO-2026-103", D("91650000"), D("20000000")),
     ("HD_DUNG_03_GiaoMotPhan_Partial_PO102.pdf", "00024601", "PO-2026-102", D("55000000"), D("0")),
+    ("HD_DUNG_03B_GiaoBoSungDot2_PO102.pdf", "00024602", "PO-2026-102", D("55000000"), D("0")),
     ("HD_DUNG_04_PODichVu_DoiSoat2Chieu_PO104.pdf", "00038901", "PO-2026-104", D("54000000"), D("0")),
     ("HD_DUNG_05_VietTatTenCongTy_VanKhop_PO001.pdf", "HD-2026-0458", "PO-2026-001", D("110000000"), D("0")),
 ])

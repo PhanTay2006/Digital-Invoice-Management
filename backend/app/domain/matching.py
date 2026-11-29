@@ -50,11 +50,12 @@ def _mo_ta_ncc(obj: dict) -> str:
     return f"NCC #{nid}"
 
 
-def doi_soat(hd, dong_hd, po, dong_po, so_dat_luy_ke, cfg, cong_ty=None, phieu_kho_list=None):
+def doi_soat(hd, dong_hd, po, dong_po, so_dat_luy_ke, cfg, cong_ty=None, phieu_kho_list=None, da_doi_soat_luy_ke=None):
     """hd/po: dict; dong_hd: list dict (dong_po_id, so_luong, don_gia, thanh_tien);
     dong_po: {id: {so_luong_dat, don_gia}}; so_dat_luy_ke: {dong_po_id: số đạt}.
     cong_ty: optional dict hồ sơ pháp lý Công ty Bên mua để kiểm tra bước (f).
     phieu_kho_list: optional list dict phiếu nhập kho liên kết PO để đối chiếu tên/MST đơn vị.
+    da_doi_soat_luy_ke: optional {dong_po_id: tổng SL từ các hóa đơn khác cùng PO đã RECONCILED}.
     Trả về dict: ket_qua, lech_lon, muc_lech_tien, chi_tiet_buoc."""
     buoc, lech_tien, lech_pct, partial = [], D(0), D(0), False
 
@@ -99,35 +100,53 @@ def doi_soat(hd, dong_hd, po, dong_po, so_dat_luy_ke, cfg, cong_ty=None, phieu_k
         f"Có {len(chua_anh_xa)} dòng hàng chưa ánh xạ được mã SKU sang PO ({', '.join(unmapped_skus)})",
     )
 
-    # (c) số lượng: không dung sai; PO hàng hóa so thêm với số đạt trên phiếu kho
+    # (c) số lượng: không dung sai; tính cả lũy kế các hóa đơn trước đó đã RECONCILED trên cùng PO
     sl_ok, sl_ly_do_list = True, []
-    sl_hd_t, sl_ref_t, sl_po_t = D(0), D(0), D(0)
+    sl_hd_t, sl_ref_t, sl_po_t, da_tt_t = D(0), D(0), D(0), D(0)
     loai_po = po.get("loai_po", "HANG_HOA")
+    da_ds_map = da_doi_soat_luy_ke or {}
     for d in co_dong:
         p = dong_po[d["dong_po_id"]]
         tran = D(str(p["so_luong_dat"]))
         ref = tran if loai_po == "DICH_VU" else D(str(so_dat_luy_ke.get(d["dong_po_id"], D(0))))
+        da_tt = D(str(da_ds_map.get(d["dong_po_id"], D(0))))
         sl_d = D(str(d["so_luong"]))
+        tong_hd_luy_ke = da_tt + sl_d
         sl_hd_t += sl_d
         sl_ref_t += ref
         sl_po_t += tran
+        da_tt_t += da_tt
         nhan_sp = d.get("ma_sku_ncc") or p.get("ma_sku") or f"Dòng #{d['dong_po_id']}"
-        if sl_d > tran:
+        if tong_hd_luy_ke > tran:
             sl_ok = False
-            sl_ly_do_list.append(f"{nhan_sp}: SL hóa đơn ({_fmt_so(sl_d)}) vượt SL đặt PO ({_fmt_so(tran)})")
-            lech_tien += (sl_d - tran) * D(str(p["don_gia"]))
-        elif sl_d > ref:
+            if da_tt > 0:
+                sl_ly_do_list.append(
+                    f"{nhan_sp}: Tổng SL hóa đơn lũy kế ({_fmt_so(sl_d)} + đã đối soát {_fmt_so(da_tt)} = {_fmt_so(tong_hd_luy_ke)}) vượt SL đặt PO ({_fmt_so(tran)})"
+                )
+            else:
+                sl_ly_do_list.append(f"{nhan_sp}: SL hóa đơn ({_fmt_so(sl_d)}) vượt SL đặt PO ({_fmt_so(tran)})")
+            lech_tien += (tong_hd_luy_ke - tran) * D(str(p["don_gia"]))
+        elif tong_hd_luy_ke > ref:
             sl_ok = False
-            sl_ly_do_list.append(f"{nhan_sp}: SL hóa đơn ({_fmt_so(sl_d)}) vượt SL nhập kho đạt ({_fmt_so(ref)})")
-            lech_tien += (sl_d - ref) * D(str(p["don_gia"]))
+            if da_tt > 0:
+                sl_ly_do_list.append(
+                    f"{nhan_sp}: Tổng SL hóa đơn lũy kế ({_fmt_so(sl_d)} + đã đối soát {_fmt_so(da_tt)} = {_fmt_so(tong_hd_luy_ke)}) vượt SL nhập kho đạt ({_fmt_so(ref)})"
+                )
+            else:
+                sl_ly_do_list.append(f"{nhan_sp}: SL hóa đơn ({_fmt_so(sl_d)}) vượt SL nhập kho đạt ({_fmt_so(ref)})")
+            lech_tien += (tong_hd_luy_ke - ref) * D(str(p["don_gia"]))
         elif ref < tran:
             partial = True  # hàng chưa về đủ nhưng hóa đơn không vượt số đã nhận
 
     c_hd_str = f"{_fmt_so(sl_hd_t)} đơn vị"
+    if da_tt_t > 0:
+        c_hd_str += f" (Lũy kế gồm đã đối soát: {_fmt_so(sl_hd_t + da_tt_t)})"
     if loai_po == "DICH_VU":
         c_ref_str = f"PO Dịch vụ: {_fmt_so(sl_po_t)} đơn vị (bỏ qua GRN)"
     else:
         c_ref_str = f"Nhập kho đạt: {_fmt_so(sl_ref_t)} / Đặt PO: {_fmt_so(sl_po_t)}"
+    if da_tt_t > 0:
+        c_ref_str += f" | Đã đối soát trước đó: {_fmt_so(da_tt_t)}"
     c_note_ok = "Hợp lệ (Giao một phần — chờ nhập bổ sung)" if (sl_ok and partial) else ""
     them("c", sl_ok, c_hd_str, c_ref_str, "; ".join(sl_ly_do_list) or "Số lượng vượt mức cho phép", c_note_ok)
 

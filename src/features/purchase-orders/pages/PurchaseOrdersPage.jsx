@@ -11,6 +11,14 @@ const TRANG_THAI_PO = {
   CANCELLED: { label: 'Đã hủy', tone: 'danger' },
 }
 
+function getPoStatusMeta(po) {
+  if (po?.loai_po === 'DICH_VU') {
+    if (po.trang_thai === 'CLOSED') return { label: 'Đã hoàn tất', tone: 'success' }
+    if (po.trang_thai === 'PARTIALLY_RECEIVED') return { label: 'Hoàn tất một phần', tone: 'warning' }
+  }
+  return TRANG_THAI_PO[po?.trang_thai] || { label: po?.trang_thai, tone: 'info' }
+}
+
 export default function PurchaseOrdersPage() {
   const { user } = useAuth()
   const [pos, setPos] = useState([])
@@ -197,7 +205,7 @@ export default function PurchaseOrdersPage() {
             <option value="">Tất cả trạng thái</option>
             <option value="OPEN">Đang mở</option>
             <option value="PARTIALLY_RECEIVED">Nhận một phần</option>
-            <option value="CLOSED">Đã nhận đủ</option>
+            <option value="CLOSED">Đã nhận đủ / Hoàn tất</option>
             <option value="CANCELLED">Đã hủy</option>
           </select>
 
@@ -271,7 +279,7 @@ export default function PurchaseOrdersPage() {
                   </tr>
                 ) : (
                   filteredPos.map((po) => {
-                    const st = TRANG_THAI_PO[po.trang_thai] || { label: po.trang_thai, tone: 'info' }
+                    const st = getPoStatusMeta(po)
                     const isSelected = selectedPo?.id === po.id
                     const rawItems =
                       Array.isArray(po.dong_tom_tat) && po.dong_tom_tat.length > 0
@@ -375,12 +383,17 @@ export default function PurchaseOrdersPage() {
               </h2>
             </div>
             <div>
-              <span
-                className={`status-pill ${TRANG_THAI_PO[selectedPo.trang_thai]?.tone || 'info'}`}
-                style={{ fontSize: 13, padding: '5px 12px' }}
-              >
-                {TRANG_THAI_PO[selectedPo.trang_thai]?.label || selectedPo.trang_thai}
-              </span>
+              {(() => {
+                const detailSt = getPoStatusMeta(selectedPo)
+                return (
+                  <span
+                    className={`status-pill ${detailSt.tone}`}
+                    style={{ fontSize: 13, padding: '5px 12px' }}
+                  >
+                    {detailSt.label}
+                  </span>
+                )
+              })()}
             </div>
           </div>
 

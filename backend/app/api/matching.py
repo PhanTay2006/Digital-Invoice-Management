@@ -56,12 +56,19 @@ def chay_doi_soat(hid: int, u=Depends(can_vai_tro("KE_TOAN_AP"))):
         dpo = {r["id"]: dict(r) for r in c.execute(text("SELECT * FROM dong_po WHERE po_id=:i"), {"i": po["id"]}).mappings()}
         kho = {r[0]: r[1] for r in c.execute(text(
             "SELECT dong_po_id,sum(so_dat) FROM dong_phieu_kho d JOIN phieu_kho p ON p.id=d.phieu_kho_id WHERE p.po_id=:i GROUP BY 1"), {"i": po["id"]})}
+        da_doi_soat = {r[0]: r[1] for r in c.execute(text("""
+            SELECT d.dong_po_id, SUM(d.so_luong)
+            FROM dong_hoa_don d
+            JOIN hoa_don h ON h.id = d.hoa_don_id
+            WHERE h.po_id = :p AND h.id <> :hid AND h.trang_thai = 'RECONCILED' AND d.dong_po_id IS NOT NULL
+            GROUP BY 1
+        """), {"p": po["id"], "hid": hid})}
         ch = c.execute(text("SELECT * FROM cau_hinh_doi_soat ORDER BY hieu_luc_tu DESC LIMIT 1")).mappings().first()
         if not ch:
             raise HTTPException(409, "Chưa có cấu hình đối soát")
         cong_ty = _lay_cong_ty_doi_soat(c)
         pks = [dict(r) for r in c.execute(text("SELECT id, so_phieu, ten_don_vi, mst_don_vi FROM phieu_kho WHERE po_id=:i"), {"i": po["id"]}).mappings()]
-        r = doi_soat(hd, dhd, po, dpo, kho, Cau_hinh(ch["dung_sai_don_gia_pct"], ch["nguong_lech_lon_pct"], ch["nguong_lech_lon_tien"], ch["han_muc_duyet"]), cong_ty=cong_ty, phieu_kho_list=pks)
+        r = doi_soat(hd, dhd, po, dpo, kho, Cau_hinh(ch["dung_sai_don_gia_pct"], ch["nguong_lech_lon_pct"], ch["nguong_lech_lon_tien"], ch["han_muc_duyet"]), cong_ty=cong_ty, phieu_kho_list=pks, da_doi_soat_luy_ke=da_doi_soat)
         row_lan = c.execute(text("""INSERT INTO lan_doi_soat(hoa_don_id,cau_hinh_id,nguoi_chay_id,ket_qua,lech_lon,muc_lech_tien,chi_tiet_buoc)
             VALUES(:h,:c,:u,:k,:l,:m,CAST(:j AS JSONB)) RETURNING id, thoi_gian"""),
             {"h": hid, "c": ch["id"], "u": u["id"], "k": r["ket_qua"], "l": r["lech_lon"], "m": r["muc_lech_tien"], "j": json.dumps(r["chi_tiet_buoc"])}).mappings().first()
@@ -147,6 +154,7 @@ def chay_doi_soat_hang_loat(b: Optional[BatchDoiSoatIn] = Body(default=None), u=
         dpo_by_po: dict[int, dict[int, dict]] = {}
         kho_by_po: dict[int, dict[int, object]] = {}
         pk_by_po: dict[int, list[dict]] = {}
+        da_ds_by_po: dict[int, dict[int, object]] = {}
         if po_ids:
             for r in c.execute(text("SELECT * FROM dong_po WHERE po_id = ANY(:pids)"), {"pids": po_ids}).mappings():
                 dpo_by_po.setdefault(r["po_id"], {})[r["id"]] = dict(r)
@@ -160,6 +168,14 @@ def chay_doi_soat_hang_loat(b: Optional[BatchDoiSoatIn] = Body(default=None), u=
                 GROUP BY p.po_id, d.dong_po_id
             """), {"pids": po_ids}).mappings():
                 kho_by_po.setdefault(r["po_id"], {})[r["dong_po_id"]] = r["tong_dat"]
+            for r in c.execute(text("""
+                SELECT h.po_id, d.dong_po_id, SUM(d.so_luong) AS tong_da_ds
+                FROM dong_hoa_don d
+                JOIN hoa_don h ON h.id = d.hoa_don_id
+                WHERE h.po_id = ANY(:pids) AND h.trang_thai = 'RECONCILED' AND d.dong_po_id IS NOT NULL
+                GROUP BY h.po_id, d.dong_po_id
+            """), {"pids": po_ids}).mappings():
+                da_ds_by_po.setdefault(r["po_id"], {})[r["dong_po_id"]] = r["tong_da_ds"]
 
         counts = {"MATCHED": 0, "PARTIAL": 0, "MISMATCH": 0}
         update_rows = []
@@ -172,7 +188,7 @@ def chay_doi_soat_hang_loat(b: Optional[BatchDoiSoatIn] = Body(default=None), u=
             po = pos_map.get(pid)
             if not po:
                 continue
-            r = doi_soat(hd, dhd_by_hd.get(hid, []), po, dpo_by_po.get(pid, {}), kho_by_po.get(pid, {}), cfg, cong_ty=cong_ty, phieu_kho_list=pk_by_po.get(pid, []))
+            r = doi_soat(hd, dhd_by_hd.get(hid, []), po, dpo_by_po.get(pid, {}), kho_by_po.get(pid, {}), cfg, cong_ty=cong_ty, phieu_kho_list=pk_by_po.get(pid, []), da_doi_soat_luy_ke=da_ds_by_po.get(pid, {}))
             lid = c.execute(text("""INSERT INTO lan_doi_soat(hoa_don_id,cau_hinh_id,nguoi_chay_id,ket_qua,lech_lon,muc_lech_tien,chi_tiet_buoc)
                 VALUES(:h,:c,:u,:k,:l,:m,CAST(:j AS JSONB)) RETURNING id"""),
                 {"h": hid, "c": ch["id"], "u": u["id"], "k": r["ket_qua"], "l": r["lech_lon"], "m": r["muc_lech_tien"], "j": json.dumps(r["chi_tiet_buoc"])}).scalar()
@@ -228,6 +244,50 @@ def gui_yeu_cau(tid: int, b: YeuCau, u=Depends(can_vai_tro("KE_TOAN_AP"))):
     return {"id": yid}
 
 
+def _cap_nhat_trang_thai_po_dich_vu(c, po_id: int) -> None:
+    """Cập nhật trạng thái PO dịch vụ (DICH_VU) khi hóa đơn đối soát hoàn tất (RECONCILED)."""
+    if not po_id:
+        return
+    po = c.execute(text("SELECT loai_po, trang_thai FROM don_hang_po WHERE id=:p"), {"p": po_id}).mappings().first()
+    if not po or po["loai_po"] != "DICH_VU" or po["trang_thai"] == "CANCELLED":
+        return
+
+    stats = c.execute(text("""
+        SELECT
+            COUNT(*) FILTER (
+                WHERE dp.so_luong_dat > COALESCE((
+                    SELECT SUM(dhd.so_luong)
+                    FROM dong_hoa_don dhd
+                    JOIN hoa_don h ON h.id = dhd.hoa_don_id
+                    WHERE dhd.dong_po_id = dp.id AND h.trang_thai = 'RECONCILED'
+                ), 0)
+            ) AS con_thieu,
+            COALESCE(SUM((
+                SELECT SUM(dhd.so_luong)
+                FROM dong_hoa_don dhd
+                JOIN hoa_don h ON h.id = dhd.hoa_don_id
+                WHERE dhd.dong_po_id = dp.id AND h.trang_thai = 'RECONCILED'
+            )), 0) AS tong_reconciled
+        FROM dong_po dp
+        WHERE dp.po_id = :p
+    """), {"p": po_id}).mappings().first()
+
+    if not stats:
+        return
+    if stats["con_thieu"] == 0 and stats["tong_reconciled"] > 0:
+        next_status = "CLOSED"
+    elif stats["tong_reconciled"] > 0:
+        next_status = "PARTIALLY_RECEIVED"
+    else:
+        return
+
+    if po["trang_thai"] != next_status:
+        c.execute(
+            text("UPDATE don_hang_po SET trang_thai=:st WHERE id=:p AND trang_thai <> 'CANCELLED'"),
+            {"st": next_status, "p": po_id},
+        )
+
+
 @router.post("/hoa-don/{hid}/xac-nhan")  # UC10: Xác nhận Reconciled
 def xac_nhan_reconciled(hid: int, u=Depends(can_vai_tro("KE_TOAN_AP"))):
     with engine.begin() as c:
@@ -239,6 +299,7 @@ def xac_nhan_reconciled(hid: int, u=Depends(can_vai_tro("KE_TOAN_AP"))):
             raise HTTPException(409, "Hóa đơn đã được khóa Reconciled")
         try:
             c.execute(text("UPDATE hoa_don SET trang_thai='RECONCILED' WHERE id=:i"), {"i": hid})
+            _cap_nhat_trang_thai_po_dich_vu(c, hd["po_id"])
         except Exception as e:
             raise HTTPException(422, str(getattr(e, "orig", e)).split("\n")[0])
     return {"id": hid, "trang_thai": "RECONCILED"}
@@ -278,6 +339,8 @@ def duyet(yid: int, b: QuyetDinh, u=Depends(can_vai_tro("QUAN_LY"))):
                   {"q": b.quyet_dinh, "u": u["id"], "g": b.ghi_chu, "i": yid})
         if b.quyet_dinh == "DUYET":
             c.execute(text("UPDATE hoa_don SET trang_thai='RECONCILED' WHERE id=:h"), {"h": y["hoa_don_id"]})  # TR-07 đặt theo_ngoai_le
+            po_id = c.execute(text("SELECT po_id FROM hoa_don WHERE id=:h"), {"h": y["hoa_don_id"]}).scalar()
+            _cap_nhat_trang_thai_po_dich_vu(c, po_id)
             tt = "RESOLVED"
             c.execute(text("UPDATE tranh_chap SET trang_thai='RESOLVED' WHERE id=:t"), {"t": y["tranh_chap_id"]})  # TR-05 đặt ngay_dong
         else:

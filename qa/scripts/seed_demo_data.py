@@ -64,8 +64,21 @@ def ensure_base_accounts_and_config(c):
         SET ten_cong_ty='CÔNG TY CỔ PHẦN BÁNH VIỆT NAM',
             ten_tieng_anh='VIETNAM BAKERY JOINT STOCK COMPANY',
             ten_viet_tat='BANH VN JSC',
+            loai_hinh_dn='Công ty cổ phần',
             mst='0108666888',
-            ma_cqt_quan_ly='70115'
+            ma_cqt_quan_ly='70115',
+            co_quan_thue_quan_ly='Thuế TP. Hồ Chí Minh - Thuế cơ sở 7 (Khu vực Phường Tân Hưng)',
+            dia_chi='A41, Khu dân cư Kim Sơn, Phường Tân Hưng, Thành phố Hồ Chí Minh',
+            nguoi_dai_dien='Nguyễn Minh Hoàng',
+            chuc_vu_dai_dien='Tổng Giám đốc',
+            so_giay_phep_dkkd='0108666888',
+            ngay_cap_dkkd=DATE '2022-05-15',
+            noi_cap_dkkd='Phòng Đăng ký kinh doanh - Sở Tài chính TP. Hồ Chí Minh',
+            so_tai_khoan='0071001234568',
+            ngan_hang='Ngân hàng TMCP Ngoại thương Việt Nam (Vietcombank) - CN TP. Hồ Chí Minh',
+            dien_thoai='(028) 3876 6888',
+            email='ketoan@banhvietnam.vn',
+            website='https://banhvietnam.vn'
         WHERE id = (SELECT id FROM thong_tin_cong_ty ORDER BY id DESC LIMIT 1)
     """))
     return ids
