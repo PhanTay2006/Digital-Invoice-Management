@@ -1,4 +1,6 @@
 """Cấp độ 2: Integration Testing (FastAPI + PostgreSQL Triggers + 24 mẫu PDF + TC01..TC14 + DEF-01..DEF-07)."""
+from collections import Counter
+import csv
 import io
 import os
 import sys
@@ -6,6 +8,7 @@ import time
 from pathlib import Path
 
 import httpx
+import jwt
 import openpyxl
 import pytest
 from sqlalchemy import create_engine, text
@@ -62,10 +65,21 @@ def env_ctx():
 
 def test_tc01_dang_nhap_hop_le(env_ctx):
     c = env_ctx["client"]
-    res = login(c, "ketoan")
-    assert res["status"] == 200
-    assert res["body"]["token"]
-    assert res["body"]["nguoi_dung"]["vai_tro"] == "KE_TOAN_AP"
+    expected_roles = {
+        "admin": "QUAN_TRI",
+        "muahang": "MUA_HANG",
+        "thukho": "THU_KHO",
+        "ketoan": "KE_TOAN_AP",
+        "quanly": "QUAN_LY",
+        "tester": "TOAN_QUYEN",
+    }
+    for username, exp_role in expected_roles.items():
+        res = login(c, username)
+        assert res["status"] == 200
+        token = res["body"]["token"]
+        assert token
+        assert jwt.get_unverified_header(token)["alg"] == "HS256"
+        assert res["body"]["nguoi_dung"]["vai_tro"] == exp_role
 
 
 def test_tc02_dang_nhap_sai_mat_khau_va_tai_khoan_khoa(env_ctx):
@@ -137,6 +151,9 @@ def test_tc04_tao_hoa_don_thu_cong_va_chong_trung(env_ctx):
     r1 = c.post(f"{API_BASE}/hoa-don", headers=auth_hdr(t["ketoan"]), json=payload)
     assert r1.status_code == 201
     assert r1.json()["tong_thanh_toan"] == "55000000.00"
+    hd_detail = c.get(f"{API_BASE}/hoa-don/{r1.json()['id']}", headers=auth_hdr(t["ketoan"]))
+    assert hd_detail.status_code == 200
+    assert hd_detail.json()["trang_thai"] == "CHUA_DOI_SOAT"
     # Trùng số hóa đơn cùng NCC -> 409 Conflict (BR-01)
     r_dup = c.post(f"{API_BASE}/hoa-don", headers=auth_hdr(t["ketoan"]), json=payload)
     assert r_dup.status_code == 409
@@ -487,6 +504,19 @@ def test_tc13_triggers_csdl_va_audit_log_bat_bien(env_ctx):
             conn.commit()
         conn.rollback()
 
+        # Trigger tr07_bao_ve_hoa_don chặn sửa/xóa hóa đơn đã RECONCILED
+        rec_id = conn.execute(text("SELECT id FROM hoa_don WHERE trang_thai='RECONCILED' LIMIT 1")).scalar()
+        assert rec_id is not None
+        with pytest.raises(Exception):
+            conn.execute(text("UPDATE hoa_don SET tong_thanh_toan = 1 WHERE id = :hid"), {"hid": rec_id})
+            conn.commit()
+        conn.rollback()
+
+        with pytest.raises(Exception):
+            conn.execute(text("DELETE FROM hoa_don WHERE id = :hid"), {"hid": rec_id})
+            conn.commit()
+        conn.rollback()
+
 
 # ---------------------------------------------------------------------------
 # TC14: DASHBOARD & XUẤT BÁO CÁO CSV / XLSX
@@ -496,7 +526,7 @@ def test_tc14_dashboard_va_xuat_bao_cao(env_ctx):
     c, t = env_ctx["client"], env_ctx["tokens"]
     rd = c.get(f"{API_BASE}/dashboard", headers=auth_hdr(t["quanly"]))
     assert rd.status_code == 200
-    assert "theo_trang_thai" in rd.json()
+    theo_trang_thai = rd.json()["theo_trang_thai"]
 
     t0 = time.perf_counter()
     rcsv = c.get(f"{API_BASE}/bao-cao/hoa-don.csv", headers=auth_hdr(t["ketoan"]))
@@ -509,6 +539,14 @@ def test_tc14_dashboard_va_xuat_bao_cao(env_ctx):
     assert ws.title == "Hóa đơn"
     assert ws.cell(1, 1).value == "Số hóa đơn"
     assert ws.max_row >= 5
+
+    # Khớp 100% số lượng từng trạng thái giữa Excel/CSV và Dashboard
+    xlsx_counts = Counter(ws.cell(r, 6).value for r in range(2, ws.max_row + 1))
+    assert dict(xlsx_counts) == theo_trang_thai
+    assert ws.max_row - 1 == sum(theo_trang_thai.values())
+
+    csv_rows = list(csv.reader(io.StringIO(rcsv.content.decode("utf-8-sig"))))
+    assert len(csv_rows) - 1 == sum(theo_trang_thai.values())
 
 
 # ---------------------------------------------------------------------------
