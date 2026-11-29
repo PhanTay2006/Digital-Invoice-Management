@@ -1,7 +1,8 @@
 # Digital Invoice Management & Automated B2B Reconciliation
 
 > **Hệ thống Quản lý Hóa đơn Điện tử & Đối soát 3 Chiều Tự động (`PO – GRN – Invoice`)**  
-> Đề tài Công nghệ Phần mềm — Phân hệ Bên Mua (Accounts Payable / AP Automation)
+> Đề tài Công nghệ Phần mềm — Phân hệ Bên Mua (Accounts Payable / AP Automation)  
+> **Video Demo hệ thống:** [Xem video demo trên Google Drive](https://drive.google.com/file/d/18gcEI84rrXGRjF7_J0m_414WHdrqWUxu/view?usp=sharing)
 
 ---
 
@@ -255,6 +256,11 @@ Tất cả endpoint nằm dưới tiền tố `/api` (xem thêm tại [docs/01-a
 ---
 
 ## 8. Kiểm thử 3 cấp độ (Unit / Integration / E2E), Dữ liệu Demo & Bảo trì
+
+### Video Demo hệ thống
+
+- **Link video demo (Google Drive):** [Xem video trình diễn toàn bộ luồng nghiệp vụ & đối chứng mẫu Đúng/Sai](https://drive.google.com/file/d/18gcEI84rrXGRjF7_J0m_414WHdrqWUxu/view?usp=sharing)
+- Kịch bản trình diễn chi tiết xem tại [docs/02-demo-scenarios.md](docs/02-demo-scenarios.md).
 
 ### Chạy kiểm thử tự động
 
