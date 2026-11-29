@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../../../services/api'
 import { useAuth } from '../../../contexts/AuthContext'
 
@@ -168,6 +168,8 @@ export default function MatchingPage() {
   const [suppliers, setSuppliers] = useState([])
   const [pos, setPos] = useState([])
   const [grns, setGrns] = useState([])
+  const [filterStatus, setFilterStatus] = useState('')
+  const [sortBy, setSortBy] = useState('date_desc')
   const [poDetailsCache, setPoDetailsCache] = useState({})
   const [config, setConfig] = useState(null)
   const [companyInfo, setCompanyInfo] = useState(null)
@@ -247,13 +249,32 @@ export default function MatchingPage() {
       const res = await apiFetch(`/hoa-don/${id}/doi-soat`, { method: 'POST' })
       const elapsedMs = Math.max(1, Math.round(performance.now() - t0))
       const label = TRANG_THAI_LABEL[res.ket_qua] || res.ket_qua
+      const tt = res.tong_hop_thanh_toan
+      let extraNote = ''
+      if (res.ket_qua === 'PARTIAL' && tt) {
+        const slKho = Number(tt.so_luong_kho_dat || 0)
+        const slPo = Number(tt.so_luong_po_dat || 0)
+        const canThem = Number(tt.con_can_thanh_toan_them || 0)
+        if (slKho >= slPo && canThem > 0) {
+          extraNote = ` — Kho đã nhận đủ ${fmtNum(slKho)}/${fmtNum(slPo)} đơn vị (${fmtMoney(tt.muc_phai_tra_theo_kho)}), vui lòng chốt đợt này và tải thêm Hóa đơn đợt bổ sung (${fmtMoney(canThem)})!`
+        } else {
+          extraNote = ` — Đủ điều kiện thanh toán đợt này: ${fmtMoney(tt.tien_hoa_don_nay)}`
+        }
+      } else if (res.ket_qua === 'MATCHED' && tt && Number(tt.tien_da_doi_soat_dot_truoc || 0) > 0) {
+        extraNote = ` — Tổng thanh toán lũy kế PO đạt đủ ${fmtMoney(tt.tong_thanh_toan_luy_ke_po)}`
+      }
       setMsg({
-        type: res.ket_qua === 'MATCHED' ? 'success' : 'error',
-        text: `Kết quả đối soát Hóa đơn #${id}: ${label}${res.lech_lon ? ` (Lệch lớn: ${Number(res.muc_lech_tien).toLocaleString('vi-VN')} ₫)` : ''} — ${elapsedMs}ms`,
+        type: res.ket_qua === 'MISMATCH' ? 'error' : 'success',
+        text: `Kết quả đối soát Hóa đơn #${id}: ${label}${res.lech_lon ? ` (Lệch lớn: ${Number(res.muc_lech_tien).toLocaleString('vi-VN')} ₫)` : ''}${extraNote} — ${elapsedMs}ms`,
       })
-      setInvoices((prev) =>
-        prev.map((inv) => (inv.id === id ? { ...inv, trang_thai: res.ket_qua } : inv))
-      )
+      const [hdList, poList, grnList] = await Promise.all([
+        apiFetch('/hoa-don'),
+        apiFetch('/po').catch(() => pos),
+        apiFetch('/phieu-kho').catch(() => grns),
+      ])
+      setInvoices(hdList)
+      setPos(poList)
+      setGrns(grnList)
       await viewInvoiceMatching(id)
     } catch (err) {
       setMsg({ type: 'error', text: err.message })
@@ -297,14 +318,112 @@ export default function MatchingPage() {
       await apiFetch(`/hoa-don/${id}/xac-nhan`, { method: 'POST' })
       setMsg({
         type: 'success',
-        text: `Đã xác nhận hoàn tất đối soát và khóa Hóa đơn #${id} thành công!`,
+        text: `Đã xác nhận hoàn tất đối soát và chốt thanh toán Hóa đơn #${id} thành công!`,
       })
-      setInvoices((prev) =>
-        prev.map((inv) => (inv.id === id ? { ...inv, trang_thai: 'RECONCILED' } : inv))
-      )
-      setSelectedDetail((prev) =>
-        prev && prev.id === id ? { ...prev, trang_thai: 'RECONCILED' } : prev
-      )
+      const [hdList, poList] = await Promise.all([
+        apiFetch('/hoa-don'),
+        apiFetch('/po').catch(() => pos),
+      ])
+      setInvoices(hdList)
+      setPos(poList)
+      await viewInvoiceMatching(id)
+    } catch (err) {
+      setMsg({ type: 'error', text: err.message })
+    } finally {
+      setConfirmingId(null)
+    }
+  }
+
+  async function runGroupMatching(groupItems) {
+    const targets = groupItems.filter((i) => i.trang_thai !== 'RECONCILED')
+    if (!targets.length || matchingId !== null || isBatchMatching) return
+    if (targets.length === 1) {
+      await runMatching(targets[0].id)
+      return
+    }
+    setMsg(null)
+    const groupKey = `po-${targets[0].po_id}`
+    setMatchingId(groupKey)
+    const t0 = performance.now()
+    try {
+      let lastRes = null
+      for (const item of targets) {
+        lastRes = await apiFetch(`/hoa-don/${item.id}/doi-soat`, { method: 'POST' })
+      }
+      const elapsedMs = Math.max(1, Math.round(performance.now() - t0))
+      const [hdList, poList, grnList] = await Promise.all([
+        apiFetch('/hoa-don'),
+        apiFetch('/po').catch(() => pos),
+        apiFetch('/phieu-kho').catch(() => grns),
+      ])
+      setInvoices(hdList)
+      setPos(poList)
+      setGrns(grnList)
+      const viewId =
+        selectedDetail && groupItems.some((g) => g.id === selectedDetail.id)
+          ? selectedDetail.id
+          : targets[targets.length - 1].id
+      await viewInvoiceMatching(viewId)
+
+      const updatedSiblings = hdList.filter((h) => Number(h.po_id) === Number(targets[0].po_id))
+      const totalSibSl = updatedSiblings.reduce((s, h) => s + Number(h.tong_so_luong || 0), 0)
+      const poObj = poList.find((p) => Number(p.id) === Number(targets[0].po_id))
+      const slPoTarget = Number(poObj?.tong_so_luong_dat || 0)
+      const slKhoCurr = grnList
+        .filter((g) => Number(g.po_id) === Number(targets[0].po_id))
+        .reduce((s, g) => s + Number(g.tong_so_dat || 0), 0)
+      const waitingGrn =
+        updatedSiblings.some((h) => h.trang_thai === 'MISMATCH') &&
+        updatedSiblings.some((h) => ['PARTIAL', 'MATCHED', 'RECONCILED'].includes(h.trang_thai)) &&
+        slPoTarget > 0 &&
+        totalSibSl <= slPoTarget &&
+        slKhoCurr < totalSibSl
+
+      const kq = lastRes?.ket_qua || 'MATCHED'
+      const label = waitingGrn ? 'Khớp một phần — Đợt sau chưa nhập kho đủ hàng' : (TRANG_THAI_LABEL[kq] || kq)
+      const tt = lastRes?.tong_hop_thanh_toan
+      setMsg({
+        type: kq === 'MISMATCH' && !waitingGrn ? 'error' : 'success',
+        text: `Đã chạy đối soát cụm ${targets.length} đợt hóa đơn (${poObj?.so_po || `PO #${targets[0].po_id}`}): ${label}${
+          tt ? ` — Phải trả theo kho hiện tại: ${fmtMoney(tt.muc_phai_tra_theo_kho)}` : ''
+        } — ${elapsedMs}ms`,
+      })
+    } catch (err) {
+      setMsg({ type: 'error', text: err.message })
+    } finally {
+      setMatchingId(null)
+    }
+  }
+
+  async function confirmGroupReconciled(groupItems) {
+    const targets = groupItems.filter((i) => i.trang_thai === 'MATCHED' || i.trang_thai === 'PARTIAL')
+    if (!targets.length || confirmingId !== null || isBatchMatching) return
+    if (targets.length === 1) {
+      await confirmReconciled(targets[0].id)
+      return
+    }
+    setMsg(null)
+    const groupKey = `po-${targets[0].po_id}`
+    setConfirmingId(groupKey)
+    try {
+      for (const item of targets) {
+        await apiFetch(`/hoa-don/${item.id}/xac-nhan`, { method: 'POST' })
+      }
+      const [hdList, poList] = await Promise.all([
+        apiFetch('/hoa-don'),
+        apiFetch('/po').catch(() => pos),
+      ])
+      setInvoices(hdList)
+      setPos(poList)
+      const viewId =
+        selectedDetail && groupItems.some((g) => g.id === selectedDetail.id)
+          ? selectedDetail.id
+          : targets[targets.length - 1].id
+      await viewInvoiceMatching(viewId)
+      setMsg({
+        type: 'success',
+        text: `Đã xác nhận hoàn tất đối soát và chốt thanh toán cho cả ${targets.length} đợt hóa đơn của ${poMap[targets[0].po_id]?.so_po || `PO #${targets[0].po_id}`}!`,
+      })
     } catch (err) {
       setMsg({ type: 'error', text: err.message })
     } finally {
@@ -316,13 +435,193 @@ export default function MatchingPage() {
   const activePoDetail = selectedDetail?.po_id ? poDetailsCache[selectedDetail.po_id] || poMap[selectedDetail.po_id] : null
   const activeGrns = selectedDetail?.po_id ? grns.filter((k) => Number(k.po_id) === Number(selectedDetail.po_id)) : []
 
+  // Tính nhanh mức tiền phải trả theo thực nhận kho (gồm VAT) cho từng PO để hiển thị ngay trên bảng danh sách
+  const poPayableMap = useMemo(() => {
+    const map = {}
+    for (const po of pos) {
+      const pid = Number(po.id)
+      const poGrns = grns.filter((g) => Number(g.po_id) === pid)
+      const poInvs = invoices.filter((i) => Number(i.po_id) === pid)
+      const validInvs = poInvs.filter((i) => ['PARTIAL', 'MATCHED', 'RECONCILED'].includes(i.trang_thai))
+      const refInvs = validInvs.length > 0 ? validInvs : poInvs
+
+      const sumTv = refInvs.reduce((s, i) => s + Number(i.tong_truoc_vat || 0), 0)
+      const sumVat = refInvs.reduce((s, i) => s + Number(i.vat || 0), 0)
+      const vatRate = sumTv > 0 ? sumVat / sumTv : 0.1
+
+      const slPo = Number(po.tong_so_luong_dat || 0)
+      const slKho = po.loai_po === 'DICH_VU'
+        ? slPo
+        : poGrns.reduce((s, g) => s + Number(g.tong_so_dat || 0), 0)
+      const slTuChoi = po.loai_po === 'DICH_VU'
+        ? 0
+        : poGrns.reduce((s, g) => s + Number(g.tong_so_tu_choi || 0), 0)
+
+      // Chỉ điều chỉnh tỷ lệ đơn giá (VD +1.5% trong dung sai) khi hóa đơn đó bao phủ đủ 100% số lượng PO (tránh chia nhầm HĐ giao 1 đợt 500/1000)
+      const poUnitRatio =
+        validInvs.length === 1 &&
+        Number(po.tong_tien || 0) > 0 &&
+        slPo > 0 &&
+        Number(validInvs[0].tong_so_luong || 0) === slPo
+          ? Number(validInvs[0].tong_truoc_vat || 0) / Number(po.tong_tien)
+          : 1
+
+      const giaTriKhoTruocVat =
+        po.loai_po === 'DICH_VU'
+          ? Number(po.tong_tien || 0) * poUnitRatio
+          : poGrns.reduce((s, g) => s + Number(g.tong_gia_tri || 0), 0) * poUnitRatio
+
+      const cocPo = Number(po.tien_coc || 0)
+      const coTruCoc = refInvs.some((i) => Number(i.tien_coc_tru || 0) > 0) || cocPo > 0
+      const grossKho = Math.round(giaTriKhoTruocVat * (1 + vatRate))
+      const mucPhaiTraKho = Math.max(
+        0,
+        grossKho - (coTruCoc && giaTriKhoTruocVat > 0 ? Math.min(cocPo, grossKho) : 0)
+      )
+      const tongHdHopLe = validInvs.reduce((s, i) => s + Number(i.tong_thanh_toan || 0), 0)
+      const tongDaChot = poInvs
+        .filter((i) => i.trang_thai === 'RECONCILED')
+        .reduce((s, i) => s + Number(i.tong_thanh_toan || 0), 0)
+
+      map[pid] = {
+        slPo,
+        slKho,
+        slTuChoi,
+        soDotKho: poGrns.length,
+        soHdHopLe: validInvs.length,
+        mucPhaiTraKho,
+        tongHdHopLe,
+        tongDaChot,
+        conThieuHd: Math.max(0, mucPhaiTraKho - tongHdHopLe),
+      }
+    }
+    return map
+  }, [pos, grns, invoices])
+
+  const displayedInvoices = useMemo(() => {
+    const priorityPending = {
+      CHUA_DOI_SOAT: 0,
+      MISMATCH: 1,
+      PARTIAL: 2,
+      MATCHED: 3,
+      RECONCILED: 4,
+    }
+    const priorityDone = {
+      RECONCILED: 0,
+      MATCHED: 1,
+      PARTIAL: 2,
+      MISMATCH: 3,
+      CHUA_DOI_SOAT: 4,
+    }
+    const filtered = filterStatus ? invoices.filter((inv) => inv.trang_thai === filterStatus) : [...invoices]
+    filtered.sort((a, b) => {
+      if (sortBy === 'status_priority') {
+        const diff = (priorityPending[a.trang_thai] ?? 9) - (priorityPending[b.trang_thai] ?? 9)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'status_done') {
+        const diff = (priorityDone[a.trang_thai] ?? 9) - (priorityDone[b.trang_thai] ?? 9)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'date_asc') {
+        const cmp = String(a.ngay_lap || '').localeCompare(String(b.ngay_lap || ''))
+        if (cmp !== 0) return cmp
+        return Number(a.id) - Number(b.id)
+      } else if (sortBy === 'amount_desc') {
+        const diff = Number(b.tong_thanh_toan || 0) - Number(a.tong_thanh_toan || 0)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'amount_asc') {
+        const diff = Number(a.tong_thanh_toan || 0) - Number(b.tong_thanh_toan || 0)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'supplier_asc') {
+        const na = nccMap[a.nha_cung_cap_id]?.ten || ''
+        const nb = nccMap[b.nha_cung_cap_id]?.ten || ''
+        const cmp = na.localeCompare(nb, 'vi')
+        if (cmp !== 0) return cmp
+      }
+      const cmpDate = String(b.ngay_lap || '').localeCompare(String(a.ngay_lap || ''))
+      if (cmpDate !== 0) return cmpDate
+      return Number(b.id) - Number(a.id)
+    })
+    return filtered
+  }, [invoices, filterStatus, sortBy, nccMap])
+
+  // Gộp TẤT CẢ các hóa đơn thuộc cùng 1 PO thành 1 dòng cụm phân tầng Đợt 1, Đợt 2... (không bao giờ tách rời khi bấm đối soát)
+  const groupedEntries = useMemo(() => {
+    const entries = []
+    const poGroupIndex = new Map()
+
+    for (const inv of displayedInvoices) {
+      const canGroup = inv.po_id != null
+      if (canGroup && poGroupIndex.has(inv.po_id)) {
+        entries[poGroupIndex.get(inv.po_id)].items.push(inv)
+      } else {
+        const idx = entries.length
+        entries.push({
+          key: canGroup ? `po-group-${inv.po_id}` : `inv-${inv.id}`,
+          po_id: inv.po_id,
+          items: [inv],
+        })
+        if (canGroup) poGroupIndex.set(inv.po_id, idx)
+      }
+    }
+
+    for (const entry of entries) {
+      if (entry.items.length > 1) {
+        entry.items.sort(
+          (a, b) =>
+            String(a.ngay_lap || '').localeCompare(String(b.ngay_lap || '')) ||
+            Number(a.id) - Number(b.id)
+        )
+      }
+    }
+    return entries
+  }, [displayedInvoices])
+
+  const activeBatchSiblings = useMemo(() => {
+    if (!selectedDetail?.po_id) return []
+    const siblings = invoices
+      .filter((i) => Number(i.po_id) === Number(selectedDetail.po_id))
+      .sort(
+        (a, b) =>
+          String(a.ngay_lap || '').localeCompare(String(b.ngay_lap || '')) ||
+          Number(a.id) - Number(b.id)
+      )
+    return siblings.length > 1 ? siblings : []
+  }, [invoices, selectedDetail])
+
   return (
     <section className="module-page">
       <div className="page-heading">
         <div>
           <h1>Đối soát 3 chiều</h1>
         </div>
-        <div className="heading-actions" style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <div className="heading-actions" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <select
+            className="period-select"
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value)}
+          >
+            <option value="">Tất cả trạng thái</option>
+            <option value="CHUA_DOI_SOAT">Chưa đối soát</option>
+            <option value="MISMATCH">Lệch</option>
+            <option value="PARTIAL">Khớp một phần</option>
+            <option value="MATCHED">Khớp</option>
+            <option value="RECONCILED">Đã đối soát</option>
+          </select>
+
+          <select
+            className="period-select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+          >
+            <option value="date_desc">Sắp xếp: Ngày lập mới nhất</option>
+            <option value="date_asc">Sắp xếp: Ngày lập cũ nhất</option>
+            <option value="status_priority">Sắp xếp: Trạng thái (Ưu tiên cần xử lý)</option>
+            <option value="status_done">Sắp xếp: Trạng thái (Đã đối soát trước)</option>
+            <option value="amount_desc">Sắp xếp: Tổng tiền cao → thấp</option>
+            <option value="amount_asc">Sắp xếp: Tổng tiền thấp → cao</option>
+            <option value="supplier_asc">Sắp xếp: Nhà cung cấp A → Z</option>
+          </select>
+
           {canMatch && pendingCount > 0 && (
             <button
               className="button button-primary"
@@ -381,7 +680,10 @@ export default function MatchingPage() {
       <div className="panel" style={{ marginBottom: 24 }}>
         <div className="panel-heading">
           <div>
-            <h2>Danh sách Hóa đơn cần Đối soát ({invoices.length})</h2>
+            <h2>
+              Danh sách Hóa đơn cần Đối soát ({displayedInvoices.length}
+              {displayedInvoices.length !== invoices.length ? ` / ${invoices.length}` : ''})
+            </h2>
           </div>
         </div>
 
@@ -394,91 +696,361 @@ export default function MatchingPage() {
                 <th>NHÀ CUNG CẤP</th>
                 <th>ĐƠN VỊ MUA HÀNG</th>
                 <th>PO THAM CHIẾU</th>
-                <th>TỔNG TIỀN (₫)</th>
+                <th>TIỀN HÓA ĐƠN (₫)</th>
+                <th>PHẢI TRẢ THEO KHO / PO (₫)</th>
                 <th>TRẠNG THÁI</th>
                 <th style={{ textAlign: 'center' }}>THAO TÁC</th>
               </tr>
             </thead>
             <tbody>
-              {invoices.length === 0 ? (
+              {groupedEntries.length === 0 ? (
                 <tr>
-                  <td colSpan="8" style={{ textAlign: 'center', padding: '24px' }} className="muted-cell">
-                    Không có hóa đơn nào.
+                  <td colSpan="9" style={{ textAlign: 'center', padding: '24px' }} className="muted-cell">
+                    Không có hóa đơn nào phù hợp với bộ lọc.
                   </td>
                 </tr>
               ) : (
-                invoices.map((inv) => {
-                  const isSelected = selectedDetail?.id === inv.id
-                  const ncc = nccMap[inv.nha_cung_cap_id]
-                  const po = poMap[inv.po_id]
+                groupedEntries.map((entry) => {
+                  const items = entry.items
+                  const isMulti = items.length > 1
+                  const first = items[0]
+                  const ncc = nccMap[first.nha_cung_cap_id]
+                  const po = poMap[first.po_id]
+                  const pInfo = poPayableMap[Number(first.po_id)]
+
+                  if (!isMulti) {
+                    const inv = first
+                    const isSelected = selectedDetail?.id === inv.id
+                    const invAmt = Number(inv.tong_thanh_toan || 0)
+                    return (
+                      <tr
+                        key={entry.key}
+                        onClick={() => viewInvoiceMatching(inv.id)}
+                        style={{
+                          cursor: 'pointer',
+                          background: isSelected ? '#f0f7ff' : undefined,
+                        }}
+                      >
+                        <td>#{inv.id}</td>
+                        <td>
+                          <strong className="invoice-id">{inv.so_hoa_don}</strong>
+                        </td>
+                        <td>
+                          <strong>{ncc ? ncc.ten : `NCC #${inv.nha_cung_cap_id}`}</strong>
+                        </td>
+                        <td>
+                          {inv.ten_nguoi_mua ? (
+                            <div>
+                              <strong style={{ display: 'block', lineHeight: 1.35 }}>{inv.ten_nguoi_mua}</strong>
+                              {inv.mst_nguoi_mua && (
+                                <small style={{ color: '#64748b' }}>MST: {inv.mst_nguoi_mua}</small>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="muted-cell">Chưa ghi</span>
+                          )}
+                        </td>
+                        <td>
+                          <span>{po ? po.so_po : `PO #${inv.po_id}`}</span>
+                        </td>
+                        <td className="amount-cell">{invAmt.toLocaleString('vi-VN')}</td>
+                        <td className="amount-cell">
+                          {pInfo ? (
+                            <div>
+                              <strong style={{ color: pInfo.mucPhaiTraKho > invAmt ? '#0f766e' : '#0f172a' }}>
+                                {pInfo.mucPhaiTraKho.toLocaleString('vi-VN')}
+                              </strong>
+                              {po?.loai_po === 'HANG_HOA' && pInfo.slPo > 0 && (
+                                <small style={{ display: 'block', color: '#64748b', fontWeight: 500 }}>
+                                  Nhận đạt: {fmtNum(pInfo.slKho)}/{fmtNum(pInfo.slPo)}
+                                </small>
+                              )}
+                              {pInfo.conThieuHd > 0 && ['PARTIAL', 'MATCHED', 'RECONCILED'].includes(inv.trang_thai) && (
+                                <small style={{ display: 'block', color: '#b45309', fontWeight: 600 }}>
+                                  Cần TT thêm đợt sau: {pInfo.conThieuHd.toLocaleString('vi-VN')} ₫
+                                </small>
+                              )}
+                            </div>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          <span
+                            className={`status-pill ${
+                              inv.trang_thai === 'MATCHED' || inv.trang_thai === 'RECONCILED'
+                                ? 'success'
+                                : inv.trang_thai === 'MISMATCH'
+                                ? 'danger'
+                                : 'warning'
+                            }`}
+                          >
+                            {TRANG_THAI_LABEL[inv.trang_thai] || inv.trang_thai} {inv.theo_ngoai_le ? '(Ngoại lệ)' : ''}
+                          </span>
+                        </td>
+                        <td onClick={(e) => e.stopPropagation()} style={{ textAlign: 'center' }}>
+                          {canMatch && inv.trang_thai !== 'RECONCILED' && (
+                            <button
+                              type="button"
+                              className="button button-primary"
+                              style={{ height: 32, padding: '0 12px', marginRight: 8, fontSize: 12.5 }}
+                              onClick={() => runMatching(inv.id)}
+                              disabled={matchingId === inv.id || isBatchMatching}
+                            >
+                              {matchingId === inv.id ? '⏳ Đang đối soát...' : '⇄ Chạy đối soát'}
+                            </button>
+                          )}
+                          {canMatch && (inv.trang_thai === 'MATCHED' || inv.trang_thai === 'PARTIAL') && (
+                            <button
+                              type="button"
+                              className="button button-secondary"
+                              style={{ height: 32, padding: '0 12px', fontSize: 12.5 }}
+                              onClick={() => confirmReconciled(inv.id)}
+                              disabled={confirmingId === inv.id || isBatchMatching}
+                            >
+                              {confirmingId === inv.id
+                                ? '⏳ Đang khóa...'
+                                : inv.trang_thai === 'PARTIAL'
+                                ? '✓ Hoàn tất đối soát đợt'
+                                : '✓ Hoàn tất đối soát'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  }
+
+                  // Dòng gộp nhiều đợt hóa đơn thuộc cùng 1 PO: Dòng chuẩn ở trên, bên dưới lần lượt Đợt 1, Đợt 2...
+                  const isAnySelected = items.some((i) => i.id === selectedDetail?.id)
+                  const totalGroupAmt = items.reduce((s, i) => s + Number(i.tong_thanh_toan || 0), 0)
+                  const totalGroupSl = items.reduce((s, i) => s + Number(i.tong_so_luong || 0), 0)
+                  const groupKey = `po-${first.po_id}`
+                  const allReconciled = items.every((i) => i.trang_thai === 'RECONCILED')
+                  const anyUnmatched = items.some((i) => i.trang_thai === 'CHUA_DOI_SOAT')
+                  const anyMismatch = items.some((i) => i.trang_thai === 'MISMATCH')
+                  const anyValidBatch = items.some((i) => ['PARTIAL', 'MATCHED', 'RECONCILED'].includes(i.trang_thai))
+                  const allMatchedOrRec = items.every((i) => i.trang_thai === 'MATCHED' || i.trang_thai === 'RECONCILED')
+                  const hasConfirmable = items.some((i) => i.trang_thai === 'MATCHED' || i.trang_thai === 'PARTIAL')
+
+                  // Nhận diện trường hợp Đợt 1 đã khớp kho nhưng Đợt 2 chưa nhập kho đủ (tổng SL các đợt <= SL PO nhưng kho chưa nhận hết)
+                  const isWaitingNextGrn =
+                    anyMismatch &&
+                    anyValidBatch &&
+                    pInfo &&
+                    pInfo.slPo > 0 &&
+                    totalGroupSl <= pInfo.slPo &&
+                    pInfo.slKho < totalGroupSl
+
+                  const summaryStatus = allReconciled
+                    ? { label: `Đã đối soát (${items.length} đợt)`, tone: 'success' }
+                    : allMatchedOrRec
+                    ? { label: `Khớp (${items.length} đợt)`, tone: 'success' }
+                    : isWaitingNextGrn
+                    ? { label: 'Khớp một phần (Chờ kho đợt sau)', tone: 'warning' }
+                    : anyMismatch
+                    ? { label: 'Có đợt lệch', tone: 'danger' }
+                    : anyUnmatched
+                    ? { label: 'Chưa đối soát đủ', tone: 'warning' }
+                    : { label: 'Khớp một phần', tone: 'warning' }
+
+                  const standardCode = po ? `HD-${po.so_po}` : `HD-PO#${first.po_id}`
+
                   return (
                     <tr
-                      key={inv.id}
-                      onClick={() => viewInvoiceMatching(inv.id)}
+                      key={entry.key}
+                      onClick={() => {
+                        const target = items.some((i) => i.id === selectedDetail?.id)
+                          ? selectedDetail.id
+                          : items[items.length - 1].id
+                        viewInvoiceMatching(target)
+                      }}
                       style={{
                         cursor: 'pointer',
-                        background: isSelected ? '#f0f7ff' : undefined,
+                        background: isAnySelected ? '#f0f7ff' : undefined,
                       }}
                     >
-                      <td>#{inv.id}</td>
-                      <td>
-                        <strong className="invoice-id">{inv.so_hoa_don}</strong>
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 28, display: 'flex', alignItems: 'center', fontWeight: 700, color: '#334155' }}>
+                          {items.length} đợt
+                        </div>
+                        <div style={{ borderTop: '1px dashed #e2e8f0', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it) => (
+                            <div key={it.id} style={{ fontSize: 12, color: '#64748b', lineHeight: '22px' }}>
+                              #{it.id}
+                            </div>
+                          ))}
+                        </div>
                       </td>
-                      <td>
-                        <strong>{ncc ? ncc.ten : `NCC #${inv.nha_cung_cap_id}`}</strong>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 28, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <strong className="invoice-id" style={{ fontSize: 13.5 }}>
+                            {standardCode}
+                          </strong>
+                          <span style={{ fontSize: 11.5, color: '#475569', background: '#e2e8f0', padding: '1px 6px', fontWeight: 600 }}>
+                            Gộp {items.length} đợt
+                          </span>
+                        </div>
+                        <div style={{ borderTop: '1px dashed #cbd5e1', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it, idx) => {
+                            const activeSub = selectedDetail?.id === it.id
+                            return (
+                              <div
+                                key={it.id}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  viewInvoiceMatching(it.id)
+                                }}
+                                style={{
+                                  fontSize: 12.5,
+                                  lineHeight: '22px',
+                                  paddingLeft: 8,
+                                  borderLeft: `3px solid ${activeSub ? '#2563eb' : '#cbd5e1'}`,
+                                  color: activeSub ? '#1d4ed8' : '#334155',
+                                  fontWeight: activeSub ? 700 : 500,
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title="Bấm để xem chi tiết bước kiểm tra của đợt này"
+                              >
+                                Đợt {idx + 1}: <span className="invoice-id">{it.so_hoa_don}</span>
+                                {Number(it.tong_so_luong || 0) > 0 && (
+                                  <span style={{ color: '#64748b', fontWeight: 400, fontSize: 11.5 }}>
+                                    {' '}({fmtNum(it.tong_so_luong)} đv)
+                                  </span>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
                       </td>
-                      <td>
-                        {inv.ten_nguoi_mua ? (
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 28, display: 'flex', alignItems: 'center' }}>
+                          <strong>{ncc ? ncc.ten : `NCC #${first.nha_cung_cap_id}`}</strong>
+                        </div>
+                      </td>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        {first.ten_nguoi_mua ? (
                           <div>
-                            <strong style={{ display: 'block', lineHeight: 1.35 }}>{inv.ten_nguoi_mua}</strong>
-                            {inv.mst_nguoi_mua && (
-                              <small style={{ color: '#64748b' }}>MST: {inv.mst_nguoi_mua}</small>
+                            <strong style={{ display: 'block', lineHeight: 1.35 }}>{first.ten_nguoi_mua}</strong>
+                            {first.mst_nguoi_mua && (
+                              <small style={{ color: '#64748b' }}>MST: {first.mst_nguoi_mua}</small>
                             )}
                           </div>
                         ) : (
                           <span className="muted-cell">Chưa ghi</span>
                         )}
                       </td>
-                      <td>
-                        <span>{po ? po.so_po : `PO #${inv.po_id}`}</span>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 28, display: 'flex', alignItems: 'center', fontWeight: 600 }}>
+                          {po ? po.so_po : `PO #${first.po_id}`}
+                        </div>
                       </td>
-                      <td className="amount-cell">{Number(inv.tong_thanh_toan).toLocaleString('vi-VN')}</td>
-                      <td>
-                        <span
-                          className={`status-pill ${
-                            inv.trang_thai === 'MATCHED' || inv.trang_thai === 'RECONCILED'
-                              ? 'success'
-                              : inv.trang_thai === 'MISMATCH'
-                              ? 'danger'
-                              : 'warning'
-                          }`}
-                        >
-                          {TRANG_THAI_LABEL[inv.trang_thai] || inv.trang_thai} {inv.theo_ngoai_le ? '(Ngoại lệ)' : ''}
-                        </span>
+
+                      <td className="amount-cell" style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 28, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
+                          <strong style={{ fontSize: 14, color: '#0f172a' }}>
+                            {totalGroupAmt.toLocaleString('vi-VN')}
+                          </strong>
+                        </div>
+                        <div style={{ borderTop: '1px dashed #e2e8f0', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it, idx) => (
+                            <div key={it.id} style={{ fontSize: 12, color: '#475569', lineHeight: '22px', whiteSpace: 'nowrap' }}>
+                              Đợt {idx + 1}: {Number(it.tong_thanh_toan || 0).toLocaleString('vi-VN')}
+                            </div>
+                          ))}
+                        </div>
                       </td>
-                      <td onClick={(e) => e.stopPropagation()} style={{ textAlign: 'center' }}>
-                        {canMatch && inv.trang_thai !== 'RECONCILED' && (
-                          <button
-                            type="button"
-                            className="button button-primary"
-                            style={{ height: 32, padding: '0 12px', marginRight: 8, fontSize: 12.5 }}
-                            onClick={() => runMatching(inv.id)}
-                            disabled={matchingId === inv.id || isBatchMatching}
-                          >
-                            {matchingId === inv.id ? '⏳ Đang đối soát...' : '⇄ Chạy đối soát'}
-                          </button>
+
+                      <td className="amount-cell" style={{ verticalAlign: 'top' }}>
+                        {pInfo ? (
+                          <div>
+                            <div style={{ minHeight: 28, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
+                              <strong style={{ fontSize: 14, color: '#15803d' }}>
+                                {pInfo.mucPhaiTraKho.toLocaleString('vi-VN')}
+                              </strong>
+                            </div>
+                            {po?.loai_po === 'HANG_HOA' && pInfo.slPo > 0 && (
+                              <small style={{ display: 'block', color: '#64748b', fontWeight: 500, marginTop: 4 }}>
+                                Nhận đạt: {fmtNum(pInfo.slKho)}/{fmtNum(pInfo.slPo)}
+                              </small>
+                            )}
+                            {isWaitingNextGrn ? (
+                              <small style={{ display: 'block', color: '#b45309', fontWeight: 600 }}>
+                                Chưa nhập kho đủ cho đợt sau ({fmtNum(totalGroupSl - pInfo.slKho)} đv)
+                              </small>
+                            ) : pInfo.conThieuHd > 0 ? (
+                              <small style={{ display: 'block', color: '#b45309', fontWeight: 600 }}>
+                                Cần TT thêm: {pInfo.conThieuHd.toLocaleString('vi-VN')} ₫
+                              </small>
+                            ) : (
+                              <small style={{ display: 'block', color: '#15803d', fontWeight: 600 }}>
+                                Lũy kế {items.length} đợt: {pInfo.tongHdHopLe.toLocaleString('vi-VN')} ₫
+                              </small>
+                            )}
+                          </div>
+                        ) : (
+                          '—'
                         )}
-                        {canMatch && inv.trang_thai === 'MATCHED' && (
-                          <button
-                            type="button"
-                            className="button button-secondary"
-                            style={{ height: 32, padding: '0 12px', fontSize: 12.5 }}
-                            onClick={() => confirmReconciled(inv.id)}
-                            disabled={confirmingId === inv.id || isBatchMatching}
-                          >
-                            {confirmingId === inv.id ? '⏳ Đang khóa...' : '✓ Hoàn tất đối soát'}
-                          </button>
-                        )}
+                      </td>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 28, display: 'flex', alignItems: 'center' }}>
+                          <span className={`status-pill ${summaryStatus.tone}`}>
+                            {summaryStatus.label}
+                          </span>
+                        </div>
+                        <div style={{ borderTop: '1px dashed #e2e8f0', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it, idx) => {
+                            const waitingGrnSub = isWaitingNextGrn && it.trang_thai === 'MISMATCH'
+                            const subColor =
+                              it.trang_thai === 'MATCHED' || it.trang_thai === 'RECONCILED'
+                                ? '#15803d'
+                                : waitingGrnSub || it.trang_thai === 'PARTIAL'
+                                ? '#b45309'
+                                : it.trang_thai === 'MISMATCH'
+                                ? '#b91c1c'
+                                : '#475569'
+                            return (
+                              <div key={it.id} style={{ fontSize: 11.5, lineHeight: '22px', color: subColor, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                Đợt {idx + 1}: {waitingGrnSub ? 'Chờ nhập kho đợt 2' : (TRANG_THAI_LABEL[it.trang_thai] || it.trang_thai)}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </td>
+
+                      <td onClick={(e) => e.stopPropagation()} style={{ textAlign: 'center', verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          {canMatch && !allReconciled && (
+                            <button
+                              type="button"
+                              className="button button-primary"
+                              style={{ height: 32, padding: '0 12px', fontSize: 12.5 }}
+                              onClick={() => runGroupMatching(items)}
+                              disabled={matchingId !== null || isBatchMatching}
+                            >
+                              {matchingId === groupKey ? '⏳ Đang đối soát...' : '⇄ Chạy đối soát'}
+                            </button>
+                          )}
+                          {canMatch && hasConfirmable && (
+                            <button
+                              type="button"
+                              className="button button-secondary"
+                              style={{ height: 32, padding: '0 12px', fontSize: 12.5 }}
+                              onClick={() => confirmGroupReconciled(items)}
+                              disabled={confirmingId !== null || isBatchMatching}
+                            >
+                              {confirmingId === groupKey
+                                ? '⏳ Đang khóa...'
+                                : allMatchedOrRec
+                                ? '✓ Hoàn tất đối soát'
+                                : '✓ Hoàn tất đối soát đợt'}
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   )
@@ -519,6 +1091,39 @@ export default function MatchingPage() {
           </p>
         ) : (
           <div>
+            {activeBatchSiblings.length > 1 && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  marginBottom: 12,
+                  padding: '8px 12px',
+                  background: '#eff6ff',
+                  border: '1px solid #bfdbfe',
+                }}
+              >
+                <strong style={{ fontSize: 12.5, color: '#1e3a8a', marginRight: 4 }}>
+                  Các đợt hóa đơn của {poMap[selectedDetail.po_id]?.so_po || `PO #${selectedDetail.po_id}`}:
+                </strong>
+                {activeBatchSiblings.map((sib, idx) => {
+                  const isCurr = sib.id === selectedDetail.id
+                  return (
+                    <button
+                      key={sib.id}
+                      type="button"
+                      className={`button ${isCurr ? 'button-primary' : 'button-secondary'}`}
+                      style={{ height: 30, padding: '0 12px', fontSize: 12.5 }}
+                      onClick={() => viewInvoiceMatching(sib.id)}
+                    >
+                      Đợt {idx + 1}: {sib.so_hoa_don} ({Number(sib.tong_thanh_toan || 0).toLocaleString('vi-VN')} ₫)
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
             <div
               style={{
                 display: 'flex',
@@ -550,12 +1155,96 @@ export default function MatchingPage() {
                 </strong>
               </div>
               <div>
-                <span className="muted-cell" style={{ marginRight: 6 }}>Tổng thanh toán:</span>
+                <span className="muted-cell" style={{ marginRight: 6 }}>Tiền Hóa đơn đang xem:</span>
                 <strong style={{ color: '#0f172a', fontSize: 15 }}>
                   {Number(selectedDetail.tong_thanh_toan).toLocaleString('vi-VN')} ₫
                 </strong>
               </div>
             </div>
+
+            {selectedDetail.tien_do_thanh_toan_po?.po_id && (() => {
+              const td = selectedDetail.tien_do_thanh_toan_po
+              const isGoods = td.loai_po === 'HANG_HOA'
+              return (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: 12,
+                    marginBottom: 16,
+                  }}
+                >
+                  <div style={{ padding: '12px 14px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                    <span className="muted-cell" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                      Giá trị Đặt hàng PO (gồm VAT {fmtNum(td.ty_le_vat_pct)}%)
+                    </span>
+                    <strong style={{ fontSize: 16, color: '#0f172a' }}>
+                      {fmtMoney(td.tong_po_gom_vat)}
+                    </strong>
+                    <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
+                      Trước VAT: {fmtMoney(td.gia_tri_po_truoc_vat)} • SL đặt: {fmtNum(td.tong_so_luong_po)}
+                    </small>
+                  </div>
+
+                  <div style={{ padding: '12px 14px', background: '#f0fdf4', border: '1px solid #bbf7d0' }}>
+                    <span style={{ display: 'block', fontSize: 12, color: '#166534', fontWeight: 600, marginBottom: 4 }}>
+                      Mức tiền cần thanh toán theo Thực nhận Kho (gồm VAT)
+                    </span>
+                    <strong style={{ fontSize: 17, color: '#15803d' }}>
+                      {fmtMoney(td.muc_phai_tra_theo_kho)}
+                    </strong>
+                    <small style={{ display: 'block', color: '#166534', marginTop: 2 }}>
+                      {isGoods
+                        ? `Thực nhận đạt: ${fmtNum(td.tong_so_luong_kho_dat)} / ${fmtNum(td.tong_so_luong_po)} đơn vị (${td.so_dot_nhap_kho} đợt kho)`
+                        : 'PO Dịch vụ (đối soát 2 chiều)'}
+                      {td.tong_so_luong_tu_choi > 0 ? ` • Từ chối hỏng: ${fmtNum(td.tong_so_luong_tu_choi)}` : ''}
+                    </small>
+                  </div>
+
+                  <div style={{ padding: '12px 14px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                    <span className="muted-cell" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>
+                      Lũy kế Hóa đơn hợp lệ trên PO ({td.so_hoa_don_hop_le} HĐ)
+                    </span>
+                    <strong style={{ fontSize: 16, color: '#0f172a' }}>
+                      {fmtMoney(td.tong_hoa_don_hop_le)}
+                    </strong>
+                    <small style={{ display: 'block', color: '#64748b', marginTop: 2 }}>
+                      Đã khóa thanh toán (Reconciled): <strong>{fmtMoney(td.tong_da_chot_reconciled)}</strong>
+                    </small>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: '12px 14px',
+                      background: td.con_thieu_hoa_don > 0 ? '#fffbeb' : '#f8fafc',
+                      border: `1px solid ${td.con_thieu_hoa_don > 0 ? '#fde68a' : '#e2e8f0'}`,
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'block',
+                        fontSize: 12,
+                        color: td.con_thieu_hoa_don > 0 ? '#b45309' : '#64748b',
+                        fontWeight: td.con_thieu_hoa_don > 0 ? 600 : 400,
+                        marginBottom: 4,
+                      }}
+                    >
+                      Còn cần thanh toán bổ sung theo hàng đã nhận
+                    </span>
+                    <strong style={{ fontSize: 16, color: td.con_thieu_hoa_don > 0 ? '#b45309' : '#15803d' }}>
+                      {fmtMoney(td.con_thieu_hoa_don)}
+                    </strong>
+                    <small style={{ display: 'block', color: td.con_thieu_hoa_don > 0 ? '#92400e' : '#64748b', marginTop: 2 }}>
+                      {td.con_thieu_hoa_don > 0
+                        ? 'Kho đã nhận thêm hàng đợt mới — cần tải thêm Hóa đơn đợt bổ sung'
+                        : td.tong_so_luong_kho_dat < td.tong_so_luong_po
+                        ? `Đợt này đã khớp đủ hàng thực nhận (chờ giao bù ${fmtNum(td.tong_so_luong_po - td.tong_so_luong_kho_dat)} đơn vị)`
+                        : 'Đã cập nhật đủ 100% giá trị thanh toán theo hàng nhận'}
+                    </small>
+                  </div>
+                </div>
+              )
+            })()}
 
             {!selectedDetail.lan_doi_soat?.length ? (
               <p className="muted-cell" style={{ padding: '24px 0', textAlign: 'center' }}>

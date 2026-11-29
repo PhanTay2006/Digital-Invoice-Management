@@ -315,7 +315,10 @@ DECLARE
     v_tt_po   VARCHAR(30);
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        RAISE EXCEPTION 'Phiếu nhập kho đã xác nhận không được phép xóa (BR-10)';
+        IF COALESCE(current_setting('app.allow_grn_delete', true), '') <> '1' THEN
+            RAISE EXCEPTION 'Phiếu nhập kho đã xác nhận không được phép xóa (BR-10)';
+        END IF;
+        RETURN OLD;
     END IF;
 
     SELECT loai_po, trang_thai INTO v_loai_po, v_tt_po
@@ -457,8 +460,8 @@ BEGIN
 
         IF v_duyet_ngoai_le THEN
             NEW.theo_ngoai_le := TRUE;
-        ELSIF OLD.trang_thai <> 'MATCHED' THEN
-            RAISE EXCEPTION 'Chỉ hóa đơn MATCHED hoặc đã được duyệt ngoại lệ mới chuyển sang RECONCILED (BR-18)';
+        ELSIF OLD.trang_thai NOT IN ('MATCHED', 'PARTIAL') THEN
+            RAISE EXCEPTION 'Chỉ hóa đơn MATCHED, PARTIAL hợp lệ hoặc đã được duyệt ngoại lệ mới chuyển sang RECONCILED (BR-18)';
         END IF;
     END IF;
 

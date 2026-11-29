@@ -22,9 +22,12 @@ export default function UsersAuditPage() {
   const [hoTen, setHoTen] = useState('')
   const [vaiTro, setVaiTro] = useState('MUA_HANG')
   const [editingUser, setEditingUser] = useState(null)
+  const [userStatusFilter, setUserStatusFilter] = useState('')
+  const [userSort, setUserSort] = useState('id_asc')
   const [auditSearch, setAuditSearch] = useState('')
   const [auditEntityFilter, setAuditEntityFilter] = useState('')
   const [auditActionFilter, setAuditActionFilter] = useState('')
+  const [auditSort, setAuditSort] = useState('time_desc')
   const [selectedAudit, setSelectedAudit] = useState(null)
   const [createUserErrors, setCreateUserErrors] = useState({})
   const [editUserErrors, setEditUserErrors] = useState({})
@@ -37,6 +40,39 @@ export default function UsersAuditPage() {
     [users]
   )
 
+  const displayedUsers = useMemo(() => {
+    const base = users.filter((u) => {
+      if (userStatusFilter === 'active') return Boolean(u.hoat_dong)
+      if (userStatusFilter === 'locked') return !u.hoat_dong
+      return true
+    })
+
+    base.sort((a, b) => {
+      if (userSort === 'name_asc') {
+        return String(a.ho_ten || '').localeCompare(String(b.ho_ten || ''), 'vi')
+      }
+      if (userSort === 'name_desc') {
+        return String(b.ho_ten || '').localeCompare(String(a.ho_ten || ''), 'vi')
+      }
+      if (userSort === 'username_asc') {
+        return String(a.ten_dang_nhap || '').localeCompare(String(b.ten_dang_nhap || ''), 'vi')
+      }
+      if (userSort === 'role_asc') {
+        const rA = ROLE_LABELS[a.vai_tro] || a.vai_tro || ''
+        const rB = ROLE_LABELS[b.vai_tro] || b.vai_tro || ''
+        return String(rA).localeCompare(String(rB), 'vi') || Number(a.id) - Number(b.id)
+      }
+      if (userSort === 'status_active') {
+        const diff = Number(Boolean(b.hoat_dong)) - Number(Boolean(a.hoat_dong))
+        return diff !== 0 ? diff : Number(a.id) - Number(b.id)
+      }
+      // default: id_asc
+      return Number(a.id) - Number(b.id)
+    })
+
+    return base
+  }, [users, userStatusFilter, userSort])
+
   const formattedAudits = useMemo(
     () => audits.map((a) => formatAuditRecord(a, usersById)),
     [audits, usersById]
@@ -44,7 +80,7 @@ export default function UsersAuditPage() {
 
   const filteredAudits = useMemo(() => {
     const q = auditSearch.trim().toLowerCase()
-    return formattedAudits.filter((item) => {
+    const list = formattedAudits.filter((item) => {
       if (auditEntityFilter && item.doi_tuong !== auditEntityFilter) return false
       if (auditActionFilter && item.hanh_dong !== auditActionFilter) return false
       if (!q) return true
@@ -63,7 +99,23 @@ export default function UsersAuditPage() {
         .toLowerCase()
       return haystack.includes(q)
     })
-  }, [formattedAudits, auditSearch, auditEntityFilter, auditActionFilter])
+
+    list.sort((a, b) => {
+      if (auditSort === 'time_asc') {
+        return new Date(a.thoi_gian || 0) - new Date(b.thoi_gian || 0) || Number(a.id) - Number(b.id)
+      }
+      if (auditSort === 'actor_asc') {
+        return String(a.actor?.name || '').localeCompare(String(b.actor?.name || ''), 'vi') || Number(b.id) - Number(a.id)
+      }
+      if (auditSort === 'entity_asc') {
+        return String(a.entityLabel || '').localeCompare(String(b.entityLabel || ''), 'vi') || Number(b.id) - Number(a.id)
+      }
+      // default: time_desc
+      return new Date(b.thoi_gian || 0) - new Date(a.thoi_gian || 0) || Number(b.id) - Number(a.id)
+    })
+
+    return list
+  }, [formattedAudits, auditSearch, auditEntityFilter, auditActionFilter, auditSort])
 
   async function loadData() {
     try {
@@ -254,9 +306,35 @@ export default function UsersAuditPage() {
         <>
           <div className="dashboard-columns" style={{ marginBottom: 20 }}>
             <div className="panel">
-              <div className="panel-heading">
+              <div className="panel-heading" style={{ flexWrap: 'wrap', gap: 8 }}>
                 <div>
-                  <h2>Danh sách Tài khoản Người dùng ({users.length})</h2>
+                  <h2>
+                    Danh sách Tài khoản Người dùng ({displayedUsers.length}
+                    {displayedUsers.length !== users.length ? ` / ${users.length}` : ''})
+                  </h2>
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select
+                    className="period-select"
+                    value={userStatusFilter}
+                    onChange={(e) => setUserStatusFilter(e.target.value)}
+                  >
+                    <option value="">Tất cả trạng thái</option>
+                    <option value="active">Hoạt động</option>
+                    <option value="locked">Đã khóa</option>
+                  </select>
+                  <select
+                    className="period-select"
+                    value={userSort}
+                    onChange={(e) => setUserSort(e.target.value)}
+                  >
+                    <option value="id_asc">Sắp xếp: ID tăng dần</option>
+                    <option value="name_asc">Họ tên: A → Z</option>
+                    <option value="name_desc">Họ tên: Z → A</option>
+                    <option value="username_asc">Tên đăng nhập: A → Z</option>
+                    <option value="role_asc">Theo vai trò</option>
+                    <option value="status_active">Trạng thái: Hoạt động trước</option>
+                  </select>
                 </div>
               </div>
               <div className="table-wrap" style={{ marginBottom: 18 }}>
@@ -271,29 +349,37 @@ export default function UsersAuditPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {users.map((u) => {
-                      const isSelected = editingUser?.id === u.id
-                      return (
-                        <tr
-                          key={u.id}
-                          onClick={() => handleOpenEdit(u)}
-                          style={{
-                            cursor: 'pointer',
-                            background: isSelected ? '#f0f7ff' : undefined,
-                          }}
-                        >
-                          <td>#{u.id}</td>
-                          <td><strong className="invoice-id">{u.ten_dang_nhap}</strong></td>
-                          <td>{u.ho_ten}</td>
-                          <td><span className="status-pill info">{ROLE_LABELS[u.vai_tro] || u.vai_tro}</span></td>
-                          <td>
-                            <span className={`status-pill ${u.hoat_dong ? 'success' : 'danger'}`}>
-                              {u.hoat_dong ? 'Hoạt động' : 'Đã khóa'}
-                            </span>
-                          </td>
-                        </tr>
-                      )
-                    })}
+                    {displayedUsers.length === 0 ? (
+                      <tr>
+                        <td colSpan="5" style={{ textAlign: 'center', padding: 20 }} className="muted-cell">
+                          Không có tài khoản người dùng nào phù hợp bộ lọc.
+                        </td>
+                      </tr>
+                    ) : (
+                      displayedUsers.map((u) => {
+                        const isSelected = editingUser?.id === u.id
+                        return (
+                          <tr
+                            key={u.id}
+                            onClick={() => handleOpenEdit(u)}
+                            style={{
+                              cursor: 'pointer',
+                              background: isSelected ? '#f0f7ff' : undefined,
+                            }}
+                          >
+                            <td>#{u.id}</td>
+                            <td><strong className="invoice-id">{u.ten_dang_nhap}</strong></td>
+                            <td>{u.ho_ten}</td>
+                            <td><span className="status-pill info">{ROLE_LABELS[u.vai_tro] || u.vai_tro}</span></td>
+                            <td>
+                              <span className={`status-pill ${u.hoat_dong ? 'success' : 'danger'}`}>
+                                {u.hoat_dong ? 'Hoạt động' : 'Đã khóa'}
+                              </span>
+                            </td>
+                          </tr>
+                        )
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -461,6 +547,16 @@ export default function UsersAuditPage() {
                   {Object.entries(ACTION_META).map(([k, meta]) => (
                     <option key={k} value={k}>{meta.label}</option>
                   ))}
+                </select>
+                <select
+                  className="period-select"
+                  value={auditSort}
+                  onChange={(e) => setAuditSort(e.target.value)}
+                >
+                  <option value="time_desc">Thời gian: Mới nhất</option>
+                  <option value="time_asc">Thời gian: Cũ nhất</option>
+                  <option value="actor_asc">Người thực hiện: A → Z</option>
+                  <option value="entity_asc">Đối tượng: A → Z</option>
                 </select>
               </div>
             </div>

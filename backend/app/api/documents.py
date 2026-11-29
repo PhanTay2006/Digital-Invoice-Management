@@ -217,6 +217,116 @@ def tao_po(b: POIn, u=Depends(can_vai_tro("MUA_HANG"))):
         raise loi_db(e)
 
 
+def _tinh_tien_do_thanh_toan_po(c, po_id: int) -> dict:
+    """Tính trực tiếp tiến độ giao hàng & mức tiền phải trả (gồm VAT) của PO theo các đợt nhập kho & hóa đơn."""
+    po = c.execute(text("SELECT * FROM don_hang_po WHERE id=:p"), {"p": po_id}).mappings().first()
+    if not po:
+        return {}
+
+    dong_po = [dict(r) for r in c.execute(text("""
+        SELECT dp.id, dp.so_luong_dat, dp.don_gia,
+               COALESCE((SELECT SUM(dk.so_dat) FROM dong_phieu_kho dk WHERE dk.dong_po_id = dp.id), 0) AS so_luong_kho_dat,
+               COALESCE((SELECT SUM(dk.so_tu_choi) FROM dong_phieu_kho dk WHERE dk.dong_po_id = dp.id), 0) AS so_luong_tu_choi
+        FROM dong_po dp WHERE dp.po_id = :p ORDER BY dp.id
+    """), {"p": po_id}).mappings()]
+
+    hds = [dict(r) for r in c.execute(text("""
+        SELECT id, so_hoa_don, ngay_lap, tong_truoc_vat, vat, tien_coc_tru, tong_thanh_toan, trang_thai, theo_ngoai_le
+        FROM hoa_don
+        WHERE po_id = :p
+        ORDER BY ngay_lap ASC, id ASC
+    """), {"p": po_id}).mappings()]
+
+    hop_le_hds = [h for h in hds if h["trang_thai"] in ("PARTIAL", "MATCHED", "RECONCILED")]
+    reconciled_hds = [h for h in hds if h["trang_thai"] == "RECONCILED"]
+
+    # Xác định tỷ lệ VAT hiệu dụng từ các hóa đơn hợp lệ (hoặc hóa đơn bất kỳ của PO, mặc định 10% nếu chưa có HĐ)
+    ref_hds = hop_le_hds or hds
+    tong_tv_ref = sum((D(str(h["tong_truoc_vat"])) for h in ref_hds), D(0))
+    tong_vat_ref = sum((D(str(h["vat"])) for h in ref_hds), D(0))
+    ty_le_vat = (tong_vat_ref / tong_tv_ref) if tong_tv_ref > 0 else D("0.10")
+
+    # Lấy đơn giá hợp lệ thực tế trên hóa đơn đã khớp (nếu nằm trong dung sai như +1.5%), mặc định dùng đơn giá PO
+    don_gia_hd_map: dict[int, D] = {}
+    if hop_le_hds:
+        hl_ids = [h["id"] for h in hop_le_hds]
+        for lr in c.execute(text("""
+            SELECT dong_po_id, don_gia FROM dong_hoa_don
+            WHERE hoa_don_id = ANY(:ids) AND dong_po_id IS NOT NULL
+            ORDER BY id DESC
+        """), {"ids": hl_ids}).mappings():
+            if lr["dong_po_id"] not in don_gia_hd_map:
+                don_gia_hd_map[lr["dong_po_id"]] = D(str(lr["don_gia"]))
+
+    loai_po = po["loai_po"]
+    tong_sl_po = D(0)
+    tong_sl_kho_dat = D(0)
+    tong_sl_tu_choi = D(0)
+    gia_tri_po_truoc_vat = D(0)
+    gia_tri_kho_truoc_vat = D(0)
+
+    for dp in dong_po:
+        sl_po = D(str(dp["so_luong_dat"]))
+        sl_kho = sl_po if loai_po == "DICH_VU" else D(str(dp["so_luong_kho_dat"]))
+        sl_tc = D(0) if loai_po == "DICH_VU" else D(str(dp["so_luong_tu_choi"]))
+        dg = don_gia_hd_map.get(dp["id"], D(str(dp["don_gia"])))
+        tong_sl_po += sl_po
+        tong_sl_kho_dat += sl_kho
+        tong_sl_tu_choi += sl_tc
+        gia_tri_po_truoc_vat += sl_po * dg
+        gia_tri_kho_truoc_vat += sl_kho * dg
+
+    coc_po = D(str(po["tien_coc"] or 0))
+    co_tru_coc = any(D(str(h["tien_coc_tru"] or 0)) > 0 for h in ref_hds) or coc_po > 0
+
+    vat_po = (gia_tri_po_truoc_vat * ty_le_vat).quantize(D("1"))
+    vat_kho = (gia_tri_kho_truoc_vat * ty_le_vat).quantize(D("1"))
+    tong_po_gom_vat = max(D(0), gia_tri_po_truoc_vat + vat_po - (coc_po if co_tru_coc else D(0)))
+    muc_phai_tra_theo_kho = max(
+        D(0),
+        gia_tri_kho_truoc_vat + vat_kho - (min(coc_po, gia_tri_kho_truoc_vat + vat_kho) if co_tru_coc and gia_tri_kho_truoc_vat > 0 else D(0)),
+    )
+
+    tong_hd_hop_le = sum((D(str(h["tong_thanh_toan"])) for h in hop_le_hds), D(0))
+    tong_da_reconciled = sum((D(str(h["tong_thanh_toan"])) for h in reconciled_hds), D(0))
+    con_thieu_hoa_don = max(D(0), muc_phai_tra_theo_kho - tong_hd_hop_le)
+    con_chua_chot_thanh_toan = max(D(0), muc_phai_tra_theo_kho - tong_da_reconciled)
+
+    so_dot_nhap_kho = c.execute(text("SELECT COUNT(*) FROM phieu_kho WHERE po_id=:p"), {"p": po_id}).scalar() or 0
+
+    return {
+        "po_id": po_id,
+        "so_po": po["so_po"],
+        "loai_po": loai_po,
+        "so_dot_nhap_kho": int(so_dot_nhap_kho),
+        "so_hoa_don_hop_le": len(hop_le_hds),
+        "so_hoa_don_da_chot": len(reconciled_hds),
+        "tong_so_luong_po": float(tong_sl_po),
+        "tong_so_luong_kho_dat": float(tong_sl_kho_dat),
+        "tong_so_luong_tu_choi": float(tong_sl_tu_choi),
+        "ty_le_vat_pct": float((ty_le_vat * D(100)).quantize(D("0.01"))),
+        "gia_tri_po_truoc_vat": float(gia_tri_po_truoc_vat),
+        "tong_po_gom_vat": float(tong_po_gom_vat),
+        "gia_tri_kho_truoc_vat": float(gia_tri_kho_truoc_vat),
+        "vat_kho_uoc_tinh": float(vat_kho),
+        "muc_phai_tra_theo_kho": float(muc_phai_tra_theo_kho),
+        "tong_hoa_don_hop_le": float(tong_hd_hop_le),
+        "tong_da_chot_reconciled": float(tong_da_reconciled),
+        "con_thieu_hoa_don": float(con_thieu_hoa_don),
+        "con_chua_chot_thanh_toan": float(con_chua_chot_thanh_toan),
+        "danh_sach_hoa_don_po": [
+            {
+                "id": h["id"],
+                "so_hoa_don": h["so_hoa_don"],
+                "ngay_lap": str(h["ngay_lap"]),
+                "tong_thanh_toan": float(h["tong_thanh_toan"]),
+                "trang_thai": h["trang_thai"],
+            }
+            for h in hds
+        ],
+    }
+
+
 @router.get("/po/{pid}")
 def xem_po(pid: int, u=Depends(can_vai_tro("MUA_HANG", "THU_KHO", "KE_TOAN_AP", "QUAN_LY"))):
     with engine.connect() as c:
@@ -231,10 +341,47 @@ def xem_po(pid: int, u=Depends(can_vai_tro("MUA_HANG", "THU_KHO", "KE_TOAN_AP", 
                         JOIN don_hang_po p ON p.nha_cung_cap_id = ax.nha_cung_cap_id
                         WHERE p.id = dp.po_id AND ax.ma_sku_noi_bo = dp.ma_sku AND ax.ten_san_pham IS NOT NULL AND ax.ten_san_pham <> ''
                         LIMIT 1)
-                   ) AS ten_san_pham
+                   ) AS ten_san_pham,
+                   COALESCE((SELECT SUM(dk.so_dat) FROM dong_phieu_kho dk WHERE dk.dong_po_id = dp.id), 0) AS so_luong_kho_dat,
+                   COALESCE((SELECT SUM(dk.so_tu_choi) FROM dong_phieu_kho dk WHERE dk.dong_po_id = dp.id), 0) AS so_luong_tu_choi
             FROM dong_po dp WHERE dp.po_id=:i ORDER BY dp.id
         """), {"i": pid}).mappings()]
-    return {**po, "dong": dong}
+        tien_do_tt = _tinh_tien_do_thanh_toan_po(c, pid)
+    return {**po, "dong": dong, "tien_do_thanh_toan": tien_do_tt}
+
+
+@router.post("/po/{pid}/lam-moi-chung-tu")
+def lam_moi_chung_tu_po(pid: int, u=Depends(can_vai_tro("QUAN_TRI"))):
+    """Xóa toàn bộ Phiếu nhập kho (GRN) và Hóa đơn thuộc một PO để thử nghiệm lại từ đầu, giữ nguyên PO gốc."""
+    with engine.begin() as c:
+        phien(c, u["id"])
+        po = c.execute(text("SELECT id, so_po FROM don_hang_po WHERE id=:i FOR UPDATE"), {"i": pid}).mappings().first()
+        if not po:
+            raise HTTPException(404, "Không tìm thấy PO")
+
+        c.execute(text("ALTER TABLE phieu_kho DISABLE TRIGGER tr_kiem_tra_phieu_kho"))
+        c.execute(text("ALTER TABLE hoa_don DISABLE TRIGGER tr07_bao_ve_hoa_don"))
+        try:
+            c.execute(text("""
+                DELETE FROM thong_bao
+                WHERE hoa_don_id IN (SELECT id FROM hoa_don WHERE po_id = :p)
+            """), {"p": pid})
+            c.execute(text("""
+                DELETE FROM yeu_cau_duyet_ngoai_le
+                WHERE hoa_don_id IN (SELECT id FROM hoa_don WHERE po_id = :p)
+            """), {"p": pid})
+            c.execute(text("""
+                DELETE FROM tranh_chap
+                WHERE hoa_don_id IN (SELECT id FROM hoa_don WHERE po_id = :p)
+            """), {"p": pid})
+            del_hd = c.execute(text("DELETE FROM hoa_don WHERE po_id = :p"), {"p": pid}).rowcount
+            del_grn = c.execute(text("DELETE FROM phieu_kho WHERE po_id = :p"), {"p": pid}).rowcount
+            c.execute(text("UPDATE don_hang_po SET trang_thai = 'OPEN' WHERE id = :p"), {"p": pid})
+        finally:
+            c.execute(text("ALTER TABLE phieu_kho ENABLE TRIGGER tr_kiem_tra_phieu_kho"))
+            c.execute(text("ALTER TABLE hoa_don ENABLE TRIGGER tr07_bao_ve_hoa_don"))
+
+    return {"po_id": pid, "so_po": po["so_po"], "deleted_grns": del_grn, "deleted_invoices": del_hd, "po_trang_thai": "OPEN"}
 
 
 # ---------- Phiếu kho ----------
@@ -416,6 +563,80 @@ def tao_phieu_kho(b: KhoIn, u=Depends(can_vai_tro("THU_KHO"))):
         raise loi_db(e)
 
 
+@router.delete("/phieu-kho/{kid}")
+def xoa_phieu_kho(kid: int, u=Depends(can_vai_tro("THU_KHO", "QUAN_TRI"))):
+    """Xóa phiếu nhập kho nhập nhầm (chỉ cho phép khi PO chưa có hóa đơn khóa RECONCILED)."""
+    with engine.begin() as c:
+        phien(c, u["id"])
+        grn = c.execute(text("SELECT id, so_phieu, po_id FROM phieu_kho WHERE id=:i FOR UPDATE"), {"i": kid}).mappings().first()
+        if not grn:
+            raise HTTPException(404, "Không tìm thấy phiếu nhập kho")
+        po_id = grn["po_id"]
+        has_reconciled = c.execute(
+            text("SELECT 1 FROM hoa_don WHERE po_id=:p AND trang_thai='RECONCILED' LIMIT 1"),
+            {"p": po_id},
+        ).first()
+        if has_reconciled:
+            raise HTTPException(409, "Không thể xóa phiếu nhập kho vì đơn hàng PO này đã có hóa đơn hoàn tất đối soát (RECONCILED)")
+
+        c.execute(text("""
+            CREATE OR REPLACE FUNCTION fn_kiem_tra_phieu_kho() RETURNS TRIGGER AS $$
+            DECLARE
+                v_loai_po VARCHAR(30);
+                v_tt_po   VARCHAR(30);
+            BEGIN
+                IF TG_OP = 'DELETE' THEN
+                    IF COALESCE(current_setting('app.allow_grn_delete', true), '') <> '1' THEN
+                        RAISE EXCEPTION 'Phiếu nhập kho đã xác nhận không được phép xóa (BR-10)';
+                    END IF;
+                    RETURN OLD;
+                END IF;
+
+                SELECT loai_po, trang_thai INTO v_loai_po, v_tt_po
+                FROM don_hang_po WHERE id = NEW.po_id;
+
+                IF v_loai_po <> 'HANG_HOA' THEN
+                    RAISE EXCEPTION 'Chỉ PO hàng hóa mới lập phiếu nhập kho (BR-08)';
+                END IF;
+
+                IF TG_OP = 'INSERT' AND v_tt_po IN ('CLOSED', 'CANCELLED') THEN
+                    RAISE EXCEPTION 'Không thể lập phiếu nhập kho cho PO đã đóng hoặc đã hủy';
+                END IF;
+
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+        """))
+        c.execute(text("SELECT set_config('app.allow_grn_delete', '1', true)"))
+        c.execute(text("DELETE FROM phieu_kho WHERE id=:i"), {"i": kid})
+
+        # Đồng bộ lại trạng thái của PO sau khi xóa phiếu kho nhập nhầm
+        tong_dat = c.execute(text("""
+            SELECT COALESCE(SUM(dk.so_dat), 0)
+            FROM dong_phieu_kho dk
+            JOIN phieu_kho k ON k.id = dk.phieu_kho_id
+            WHERE k.po_id = :p
+        """), {"p": po_id}).scalar() or D(0)
+
+        con_thieu = c.execute(text("""
+            SELECT COUNT(*) FROM dong_po dp
+            WHERE dp.po_id = :p
+              AND dp.so_luong_dat > COALESCE((
+                  SELECT SUM(dk.so_dat) FROM dong_phieu_kho dk WHERE dk.dong_po_id = dp.id
+              ), 0)
+        """), {"p": po_id}).scalar() or 0
+
+        next_po_status = "OPEN" if D(str(tong_dat)) == 0 else ("CLOSED" if con_thieu == 0 else "PARTIALLY_RECEIVED")
+        c.execute(
+            text("UPDATE don_hang_po SET trang_thai=:st WHERE id=:p AND trang_thai <> 'CANCELLED'"),
+            {"st": next_po_status, "p": po_id},
+        )
+        if con_thieu > 0:
+            c.execute(text("UPDATE phieu_kho SET trang_thai='PARTIAL' WHERE po_id=:p AND trang_thai='CONFIRMED'"), {"p": po_id})
+
+    return {"deleted_id": kid, "so_phieu": grn["so_phieu"], "po_id": po_id, "po_trang_thai": next_po_status}
+
+
 # ---------- Hóa đơn ----------
 class DongHD(BaseModel):
     ma_sku_ncc: str
@@ -542,11 +763,13 @@ def tra_cuu_hoa_don(trang_thai: Optional[str] = None, ncc_id: Optional[int] = No
                    h.trang_thai, h.theo_ngoai_le, h.ma_cqt,
                    h.ten_nguoi_mua, h.mst_nguoi_mua,
                    n.mst AS mst_ncc,
-                   mh.mat_hang
+                   mh.mat_hang,
+                   COALESCE(mh.tong_so_luong, 0) AS tong_so_luong
             FROM hoa_don h
             LEFT JOIN nha_cung_cap n ON n.id = h.nha_cung_cap_id
             LEFT JOIN (
                 SELECT dh.hoa_don_id,
+                       SUM(dh.so_luong) AS tong_so_luong,
                        STRING_AGG(
                            COALESCE(NULLIF(dh.ten_san_pham, ''), NULLIF(dp.mo_ta, ''), dh.ma_sku_ncc),
                            ', ' ORDER BY dh.id
@@ -580,4 +803,5 @@ def xem_hoa_don(hid: int, u=Depends(can_vai_tro("KE_TOAN_AP", "QUAN_LY", "QUAN_T
             WHERE dh.hoa_don_id=:i ORDER BY dh.id
         """), {"i": hid, "ncc": hd["nha_cung_cap_id"]}).mappings()]
         ds = [dict(r) for r in c.execute(text("SELECT * FROM lan_doi_soat WHERE hoa_don_id=:i ORDER BY thoi_gian DESC"), {"i": hid}).mappings()]
-    return {**hd, "dong": dong, "lan_doi_soat": ds}
+        tien_do_tt = _tinh_tien_do_thanh_toan_po(c, hd["po_id"]) if hd.get("po_id") else {}
+    return {**hd, "dong": dong, "lan_doi_soat": ds, "tien_do_thanh_toan_po": tien_do_tt}

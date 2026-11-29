@@ -79,13 +79,13 @@ Vẫn ở tài khoản `ketoan`:
 4. Tải & lưu **`qa/pdf-samples/03-invoice-valid/HD_DUNG_05_VietTatTenCongTy_VanKhop_PO001.pdf`** (`HD-2026-0458`, hóa đơn ghi tắt `"Cty CP Bánh VN"` vẫn khớp chuẩn hóa).
 5. Sang **Đối soát 3 chiều** → Bấm **`⇄ Chạy đối soát`** trên 4 hóa đơn trên → Tất cả đạt **`Khớp (MATCHED)`** 6/6 bước! Bấm **`✓ Hoàn tất đối soát`** cho `00015801` → Chuyển sang **`Đã đối soát (RECONCILED)`** và khóa cứng.
 
-### Kịch bản 4: Giao hàng & Nhập kho nhiều đợt (`PARTIAL` → `MISMATCH` khai khống → `MATCHED`)
-1. Bằng `thukho`: Upload & lưu **`qa/pdf-samples/01-grn-valid/GRN_DUNG_02_NhapMotPhan_CoHangLoi_PO102.pdf`** (nhận 600, **đạt 500**, từ chối 100) → Trạng thái **`Nhập một phần (PARTIAL)`**.
+### Kịch bản 4: Giao hàng & Thanh toán Lũy kế nhiều đợt (`PARTIAL` → Chốt Đợt 1 `55tr` → Giao Đợt 2 nâng lên `110tr`)
+1. Bằng `thukho`: Upload & lưu **`qa/pdf-samples/01-grn-valid/GRN_DUNG_02_NhapMotPhan_CoHangLoi_PO102.pdf`** (nhận 600, **đạt 500**, từ chối 100 hỏng) → Trạng thái **`Nhập một phần (PARTIAL)`**, mức tiền cần thanh toán theo kho đạt (gồm VAT 10%) = **`55.000.000 ₫`**.
 2. Bằng `ketoan`:
    - Upload & lưu **`qa/pdf-samples/04-invoice-invalid/HD_SAI_03_KhaiKhongSoLuong_VuotNhapKho_PO102.pdf`** (đòi 600 hộp) → Đối soát báo **`Lệch (MISMATCH)`** ở bước `(c)`.
-   - Upload & lưu **`qa/pdf-samples/03-invoice-valid/HD_DUNG_03_GiaoMotPhan_Partial_PO102.pdf`** (đòi đúng 500 hộp đạt) → Đối soát ra **`Khớp một phần (PARTIAL)`**.
-3. Bằng `thukho`: Upload & lưu **`qa/pdf-samples/01-grn-valid/GRN_DUNG_03_NhapBoSungDot2_DuHang_PO102.pdf`** (nhập nốt 500 đạt) → `PO-2026-102` đóng (`CLOSED`).
-4. Bằng `ketoan`: Chạy lại đối soát trên `00024601` → Tự động chuyển sang **`Khớp (MATCHED)`** và lưu 2 lần đối soát độc lập trong lịch sử.
+   - Upload & lưu **`qa/pdf-samples/03-invoice-valid/HD_DUNG_03_GiaoMotPhan_Partial_PO102.pdf`** (`00024601` — đòi đúng 500 hộp đạt = **`55.000.000 ₫`**) → Đối soát ra **`Khớp một phần (PARTIAL)`**; có thể bấm **`✓ Hoàn tất đối soát đợt`** để chốt thanh toán `55.000.000 ₫` cho 500 sản phẩm đợt 1.
+3. Bằng `thukho`: Upload & lưu **`qa/pdf-samples/01-grn-valid/GRN_DUNG_03_NhapBoSungDot2_DuHang_PO102.pdf`** (nhập bổ sung 500 hộp đạt còn lại) → `PO-2026-102` đóng (`CLOSED`), **Mức tiền cần thanh toán theo thực nhận kho tự động tăng lên `110.000.000 ₫`** (báo còn cần thanh toán bổ sung `55.000.000 ₫` cho đợt 2).
+4. Bằng `ketoan`: Upload & lưu **`qa/pdf-samples/03-invoice-valid/HD_DUNG_03B_GiaoBoSungDot2_PO102.pdf`** (`00024602` — 500 hộp đợt 2 = **`55.000.000 ₫`**) rồi chạy đối soát → Tự động đạt **`Khớp (MATCHED)`**, cập nhật **Lũy kế thanh toán toàn PO = `110.000.000 ₫ / 110.000.000 ₫`** (Đợt 1: `55.000.000 ₫` + Đợt 2: `55.000.000 ₫`, còn thiếu `0 ₫`).
 
 ### Kịch bản 5: Xử lý Sai lệch Lớn, Tranh chấp & Duyệt Ngoại lệ giữa Kế toán ↔ Quản lý
 1. Bằng `ketoan`: Upload & lưu **`qa/pdf-samples/04-invoice-invalid/HD_SAI_01_LechDonGia_6Pct_TrinhDuyetNgoaiLe_PO105.pdf`** (`00015901`, đơn giá tăng `+6%` → lệch `6.000.000 ₫`).

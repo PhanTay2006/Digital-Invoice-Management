@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../../../services/api'
 import { useAuth } from '../../../contexts/AuthContext'
 import { validateSupplierForm, validateSkuMappingForm } from '../../../utils/validation'
@@ -8,6 +8,11 @@ export default function SuppliersPage() {
   const [suppliers, setSuppliers] = useState([])
   const [skuMappings, setSkuMappings] = useState([])
   const [msg, setMsg] = useState(null)
+
+  const [supplierSearch, setSupplierSearch] = useState('')
+  const [supplierSort, setSupplierSort] = useState('name_asc')
+  const [skuSearch, setSkuSearch] = useState('')
+  const [skuSort, setSkuSort] = useState('id_desc')
 
   const [ten, setTen] = useState('')
   const [mst, setMst] = useState('')
@@ -100,6 +105,72 @@ export default function SuppliersPage() {
     }
   }
 
+  const displayedSuppliers = useMemo(() => {
+    const q = supplierSearch.trim().toLowerCase()
+    const base = q
+      ? suppliers.filter((s) =>
+          [s.ten, s.mst, s.dia_chi]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      : [...suppliers]
+
+    base.sort((a, b) => {
+      if (supplierSort === 'name_desc') {
+        return String(b.ten || '').localeCompare(String(a.ten || ''), 'vi')
+      }
+      if (supplierSort === 'id_desc') {
+        return Number(b.id) - Number(a.id)
+      }
+      if (supplierSort === 'id_asc') {
+        return Number(a.id) - Number(b.id)
+      }
+      if (supplierSort === 'mst_asc') {
+        return String(a.mst || '').localeCompare(String(b.mst || ''), 'vi', { numeric: true })
+      }
+      // default: name_asc
+      return String(a.ten || '').localeCompare(String(b.ten || ''), 'vi')
+    })
+
+    return base
+  }, [suppliers, supplierSearch, supplierSort])
+
+  const displayedSkuMappings = useMemo(() => {
+    const q = skuSearch.trim().toLowerCase()
+    const base = q
+      ? skuMappings.filter((ax) =>
+          [ax.ten_ncc, ax.ma_sku_ncc, ax.ma_sku_noi_bo, ax.ten_san_pham, ax.mo_ta]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      : [...skuMappings]
+
+    base.sort((a, b) => {
+      if (skuSort === 'product_asc') {
+        const pA = a.ten_san_pham || a.mo_ta || `Sản phẩm ${a.ma_sku_noi_bo}`
+        const pB = b.ten_san_pham || b.mo_ta || `Sản phẩm ${b.ma_sku_noi_bo}`
+        return String(pA).localeCompare(String(pB), 'vi')
+      }
+      if (skuSort === 'supplier_asc') {
+        return String(a.ten_ncc || '').localeCompare(String(b.ten_ncc || ''), 'vi') || Number(b.id) - Number(a.id)
+      }
+      if (skuSort === 'sku_ncc_asc') {
+        return String(a.ma_sku_ncc || '').localeCompare(String(b.ma_sku_ncc || ''), 'vi', { numeric: true })
+      }
+      if (skuSort === 'sku_po_asc') {
+        return String(a.ma_sku_noi_bo || '').localeCompare(String(b.ma_sku_noi_bo || ''), 'vi', { numeric: true })
+      }
+      // default: id_desc
+      return Number(b.id) - Number(a.id)
+    })
+
+    return base
+  }, [skuMappings, skuSearch, skuSort])
+
   return (
     <section className="module-page">
       <div className="page-heading">
@@ -119,9 +190,39 @@ export default function SuppliersPage() {
 
       <div className="dashboard-columns">
         <div className="panel">
-          <div className="panel-heading">
+          <div className="panel-heading" style={{ flexWrap: 'wrap', gap: 8 }}>
             <div>
-              <h2>Danh mục Nhà cung cấp ({suppliers.length})</h2>
+              <h2>
+                Danh mục Nhà cung cấp ({displayedSuppliers.length}
+                {displayedSuppliers.length !== suppliers.length ? ` / ${suppliers.length}` : ''})
+              </h2>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                value={supplierSearch}
+                onChange={(e) => setSupplierSearch(e.target.value)}
+                placeholder="Tìm tên NCC, MST..."
+                style={{
+                  height: 36,
+                  padding: '0 10px',
+                  borderRadius: 0,
+                  border: '1px solid #cbd5e1',
+                  fontSize: 13,
+                  minWidth: 165,
+                }}
+              />
+              <select
+                className="period-select"
+                value={supplierSort}
+                onChange={(e) => setSupplierSort(e.target.value)}
+              >
+                <option value="name_asc">Sắp xếp: Tên NCC A → Z</option>
+                <option value="name_desc">Sắp xếp: Tên NCC Z → A</option>
+                <option value="id_desc">Sắp xếp: Mới thêm nhất</option>
+                <option value="id_asc">Sắp xếp: Cũ nhất</option>
+                <option value="mst_asc">Mã số thuế: Tăng dần</option>
+              </select>
             </div>
           </div>
           <div className="table-wrap" style={{ marginBottom: 22 }}>
@@ -135,21 +236,59 @@ export default function SuppliersPage() {
                 </tr>
               </thead>
               <tbody>
-                {suppliers.map((s) => (
-                  <tr key={s.id}>
-                    <td>#{s.id}</td>
-                    <td><strong>{s.ten}</strong></td>
-                    <td><code>{s.mst}</code></td>
-                    <td>{s.dia_chi || '—'}</td>
+                {displayedSuppliers.length === 0 ? (
+                  <tr>
+                    <td colSpan="4" style={{ textAlign: 'center', padding: 20 }} className="muted-cell">
+                      Không tìm thấy nhà cung cấp phù hợp.
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  displayedSuppliers.map((s) => (
+                    <tr key={s.id}>
+                      <td>#{s.id}</td>
+                      <td><strong>{s.ten}</strong></td>
+                      <td><code>{s.mst}</code></td>
+                      <td>{s.dia_chi || '—'}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
 
-          <div className="panel-heading">
+          <div className="panel-heading" style={{ flexWrap: 'wrap', gap: 8 }}>
             <div>
-              <h2>Bảng Ánh xạ Mã hàng SKU ({skuMappings.length})</h2>
+              <h2>
+                Bảng Ánh xạ Mã hàng SKU ({displayedSkuMappings.length}
+                {displayedSkuMappings.length !== skuMappings.length ? ` / ${skuMappings.length}` : ''})
+              </h2>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                value={skuSearch}
+                onChange={(e) => setSkuSearch(e.target.value)}
+                placeholder="Tìm mã SKU, sản phẩm..."
+                style={{
+                  height: 36,
+                  padding: '0 10px',
+                  borderRadius: 0,
+                  border: '1px solid #cbd5e1',
+                  fontSize: 13,
+                  minWidth: 165,
+                }}
+              />
+              <select
+                className="period-select"
+                value={skuSort}
+                onChange={(e) => setSkuSort(e.target.value)}
+              >
+                <option value="id_desc">Sắp xếp: Mới thêm nhất</option>
+                <option value="product_asc">Tên sản phẩm: A → Z</option>
+                <option value="supplier_asc">Nhà cung cấp: A → Z</option>
+                <option value="sku_ncc_asc">Mã SKU NCC: A → Z</option>
+                <option value="sku_po_asc">Mã SKU nội bộ: A → Z</option>
+              </select>
             </div>
           </div>
           <div className="table-wrap">
@@ -164,15 +303,23 @@ export default function SuppliersPage() {
                 </tr>
               </thead>
               <tbody>
-                {skuMappings.map((ax) => (
-                  <tr key={ax.id}>
-                    <td>#{ax.id}</td>
-                    <td>{ax.ten_ncc}</td>
-                    <td><strong className="invoice-id">{ax.ma_sku_ncc}</strong></td>
-                    <td><span className="status-pill success">{ax.ma_sku_noi_bo}</span></td>
-                    <td><strong>{ax.ten_san_pham || ax.mo_ta || `Sản phẩm ${ax.ma_sku_noi_bo}`}</strong></td>
+                {displayedSkuMappings.length === 0 ? (
+                  <tr>
+                    <td colSpan="5" style={{ textAlign: 'center', padding: 20 }} className="muted-cell">
+                      Không tìm thấy ánh xạ SKU phù hợp.
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  displayedSkuMappings.map((ax) => (
+                    <tr key={ax.id}>
+                      <td>#{ax.id}</td>
+                      <td>{ax.ten_ncc}</td>
+                      <td><strong className="invoice-id">{ax.ma_sku_ncc}</strong></td>
+                      <td><span className="status-pill success">{ax.ma_sku_noi_bo}</span></td>
+                      <td><strong>{ax.ten_san_pham || ax.mo_ta || `Sản phẩm ${ax.ma_sku_noi_bo}`}</strong></td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

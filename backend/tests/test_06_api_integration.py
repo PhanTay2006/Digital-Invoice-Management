@@ -314,7 +314,7 @@ def test_tc10_doi_soat_partial_va_nhap_bo_sung_dot_2(env_ctx):
     rm_part = c.post(f"{API_BASE}/hoa-don/{hid_part}/doi-soat", headers=auth_hdr(t["ketoan"]))
     assert rm_part.json()["ket_qua"] == "PARTIAL"
 
-    # Đợt 2: Nhập bổ sung 500 -> CONFIRMED, chạy lại đối soát ra MATCHED và giữ 2 dòng lịch sử (BR-17)
+    # Đợt 2: Nhập bổ sung 500 -> CONFIRMED; khi chưa tải HĐ đợt 2 thì HĐ đợt 1 vẫn giữ PARTIAL (500/1000) và lưu 2 dòng lịch sử (BR-17)
     rg2 = upload_pdf(c, t["thukho"], "/phieu-kho/upload", PDF_ROOT / "01-grn-valid/GRN_DUNG_03_NhapBoSungDot2_DuHang_PO102.pdf")
     g2 = rg2.json()
     r_sg2 = c.post(
@@ -328,10 +328,19 @@ def test_tc10_doi_soat_partial_va_nhap_bo_sung_dot_2(env_ctx):
     )
     assert r_sg2.status_code == 201 and r_sg2.json()["trang_thai"] == "CONFIRMED"
 
-    rm_full = c.post(f"{API_BASE}/hoa-don/{hid_part}/doi-soat", headers=auth_hdr(t["ketoan"]))
-    assert rm_full.json()["ket_qua"] == "MATCHED"
+    rm_still_part = c.post(f"{API_BASE}/hoa-don/{hid_part}/doi-soat", headers=auth_hdr(t["ketoan"]))
+    assert rm_still_part.json()["ket_qua"] == "PARTIAL"
+    assert rm_still_part.json()["tong_hop_thanh_toan"]["muc_phai_tra_theo_kho"] == "110000000"
     detail = c.get(f"{API_BASE}/hoa-don/{hid_part}", headers=auth_hdr(t["ketoan"])).json()
     assert len(detail["lan_doi_soat"]) == 2
+
+    # Chốt thanh toán đợt 1 (55tr) rồi tải tiếp Hóa đơn đợt 2 (HD_DUNG_03B = 55tr) -> lên MATCHED toàn PO (110tr)
+    assert c.post(f"{API_BASE}/hoa-don/{hid_part}/xac-nhan", headers=auth_hdr(t["ketoan"])).status_code == 200
+    rh_part2 = upload_pdf(c, t["ketoan"], "/hoa-don/upload", PDF_ROOT / "03-invoice-valid/HD_DUNG_03B_GiaoBoSungDot2_PO102.pdf")
+    hid_part2 = _save_invoice_from_upload(c, t["ketoan"], rh_part2.json())
+    rm_full = c.post(f"{API_BASE}/hoa-don/{hid_part2}/doi-soat", headers=auth_hdr(t["ketoan"]))
+    assert rm_full.json()["ket_qua"] == "MATCHED"
+    assert rm_full.json()["tong_hop_thanh_toan"]["tong_thanh_toan_luy_ke_po"] == "110000000"
 
 
 def test_tc09_tc11_cac_truong_hop_mismatch_va_doi_soat_hang_loat(env_ctx):

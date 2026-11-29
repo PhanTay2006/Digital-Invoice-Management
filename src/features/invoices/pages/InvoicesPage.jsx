@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch, DEFAULT_COMPANY_INFO, verifyCompanyBuyer } from '../../../services/api'
 import { useAuth } from '../../../contexts/AuthContext'
 import CurrencyInput from '../../../components/common/CurrencyInput'
@@ -18,6 +18,7 @@ export default function InvoicesPage() {
   const [suppliers, setSuppliers] = useState([])
   const [pos, setPos] = useState([])
   const [filterStatus, setFilterStatus] = useState('')
+  const [sortBy, setSortBy] = useState('date_desc')
   const [selectedInvoice, setSelectedInvoice] = useState(null)
   const [msg, setMsg] = useState(null)
 
@@ -357,6 +358,89 @@ export default function InvoicesPage() {
   const truocVat = dong.reduce((s, d) => s + (Number(d.so_luong) || 0) * (Number(d.don_gia) || 0), 0)
   const tongThanhToan = truocVat + Number(vat || 0) - Number(tienCocTru || 0)
 
+  const sortedInvoices = useMemo(() => {
+    const list = [...invoices]
+    const priorityOrder = { MISMATCH: 0, PARTIAL: 1, CHUA_DOI_SOAT: 2, MATCHED: 3, RECONCILED: 4 }
+    const doneOrder = { RECONCILED: 0, MATCHED: 1, PARTIAL: 2, CHUA_DOI_SOAT: 3, MISMATCH: 4 }
+
+    list.sort((a, b) => {
+      if (sortBy === 'date_asc') {
+        return String(a.ngay_lap || '').localeCompare(String(b.ngay_lap || '')) || Number(a.id) - Number(b.id)
+      }
+      if (sortBy === 'status_priority') {
+        const diff = (priorityOrder[a.trang_thai] ?? 9) - (priorityOrder[b.trang_thai] ?? 9)
+        if (diff !== 0) return diff
+        return String(b.ngay_lap || '').localeCompare(String(a.ngay_lap || '')) || Number(b.id) - Number(a.id)
+      }
+      if (sortBy === 'status_done') {
+        const diff = (doneOrder[a.trang_thai] ?? 9) - (doneOrder[b.trang_thai] ?? 9)
+        if (diff !== 0) return diff
+        return String(b.ngay_lap || '').localeCompare(String(a.ngay_lap || '')) || Number(b.id) - Number(a.id)
+      }
+      if (sortBy === 'amount_desc') {
+        return Number(b.tong_thanh_toan || 0) - Number(a.tong_thanh_toan || 0) || Number(b.id) - Number(a.id)
+      }
+      if (sortBy === 'amount_asc') {
+        return Number(a.tong_thanh_toan || 0) - Number(b.tong_thanh_toan || 0) || Number(a.id) - Number(b.id)
+      }
+      if (sortBy === 'supplier_asc') {
+        const nameA = nccMap[a.nha_cung_cap_id]?.ten || ''
+        const nameB = nccMap[b.nha_cung_cap_id]?.ten || ''
+        return nameA.localeCompare(nameB, 'vi') || Number(b.id) - Number(a.id)
+      }
+      if (sortBy === 'code_asc') {
+        return String(a.so_hoa_don || '').localeCompare(String(b.so_hoa_don || ''), 'vi', { numeric: true })
+      }
+      // default: date_desc
+      return String(b.ngay_lap || '').localeCompare(String(a.ngay_lap || '')) || Number(b.id) - Number(a.id)
+    })
+
+    return list
+  }, [invoices, sortBy, nccMap])
+
+  const groupedInvoiceEntries = useMemo(() => {
+    const entries = []
+    const poGroupIndex = new Map()
+
+    for (const inv of sortedInvoices) {
+      const canGroup = inv.po_id != null
+      if (canGroup && poGroupIndex.has(inv.po_id)) {
+        entries[poGroupIndex.get(inv.po_id)].items.push(inv)
+      } else {
+        const idx = entries.length
+        entries.push({
+          key: canGroup ? `po-group-${inv.po_id}` : `inv-${inv.id}`,
+          po_id: inv.po_id,
+          items: [inv],
+        })
+        if (canGroup) poGroupIndex.set(inv.po_id, idx)
+      }
+    }
+
+    for (const entry of entries) {
+      if (entry.items.length > 1) {
+        entry.items.sort(
+          (a, b) =>
+            String(a.ngay_lap || '').localeCompare(String(b.ngay_lap || '')) ||
+            Number(a.id) - Number(b.id)
+        )
+      }
+    }
+    return entries
+  }, [sortedInvoices])
+
+  const activeBatchSiblings = useMemo(() => {
+    if (!selectedInvoice?.po_id) return []
+    const siblings = invoices
+      .filter((i) => Number(i.po_id) === Number(selectedInvoice.po_id))
+      .sort(
+        (a, b) =>
+          String(a.ngay_lap || '').localeCompare(String(b.ngay_lap || '')) ||
+          Number(a.id) - Number(b.id)
+      )
+    return siblings.length > 1 ? siblings : []
+  }, [invoices, selectedInvoice])
+
   return (
     <section className="module-page">
       <div className="page-heading">
@@ -375,6 +459,21 @@ export default function InvoicesPage() {
             <option value="PARTIAL">Khớp một phần</option>
             <option value="MISMATCH">Lệch</option>
             <option value="RECONCILED">Đã đối soát</option>
+          </select>
+
+          <select
+            className="period-select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+          >
+            <option value="date_desc">Sắp xếp: Ngày lập mới nhất</option>
+            <option value="date_asc">Sắp xếp: Ngày lập cũ nhất</option>
+            <option value="status_priority">Trạng thái: Cần xử lý trước</option>
+            <option value="status_done">Trạng thái: Đã đối soát trước</option>
+            <option value="amount_desc">Tổng tiền: Cao → Thấp</option>
+            <option value="amount_asc">Tổng tiền: Thấp → Cao</option>
+            <option value="supplier_asc">Nhà cung cấp: A → Z</option>
+            <option value="code_asc">Số hóa đơn: A → Z</option>
           </select>
 
           <button className="button button-secondary" type="button" onClick={() => loadData()}>
@@ -436,7 +535,7 @@ export default function InvoicesPage() {
       <div className="panel" style={{ marginBottom: 20 }}>
         <div className="panel-heading">
           <div>
-            <h2>Danh sách Hóa đơn B2B ({invoices.length})</h2>
+            <h2>Danh sách Hóa đơn B2B ({sortedInvoices.length})</h2>
           </div>
         </div>
 
@@ -457,67 +556,254 @@ export default function InvoicesPage() {
               </tr>
             </thead>
             <tbody>
-              {invoices.length === 0 ? (
+              {groupedInvoiceEntries.length === 0 ? (
                 <tr>
                   <td colSpan="10" style={{ textAlign: 'center', padding: '24px' }} className="muted-cell">
                     Không có hóa đơn nào phù hợp với bộ lọc.
                   </td>
                 </tr>
               ) : (
-                invoices.map((inv) => {
-                  const st = TRANG_THAI_HD[inv.trang_thai] || { label: inv.trang_thai, tone: 'info' }
-                  const isSelected = selectedInvoice?.id === inv.id
-                  const ncc = nccMap[inv.nha_cung_cap_id]
-                  const po = poMap[inv.po_id]
+                groupedInvoiceEntries.map((entry) => {
+                  const items = entry.items
+                  const isMulti = items.length > 1
+                  const first = items[0]
+                  const ncc = nccMap[first.nha_cung_cap_id]
+                  const po = poMap[first.po_id]
+
+                  if (!isMulti) {
+                    const inv = first
+                    const st = TRANG_THAI_HD[inv.trang_thai] || { label: inv.trang_thai, tone: 'info' }
+                    const isSelected = selectedInvoice?.id === inv.id
+                    return (
+                      <tr
+                        key={entry.key}
+                        onClick={() => viewDetail(inv.id)}
+                        style={{
+                          cursor: 'pointer',
+                          background: isSelected ? '#f0f7ff' : undefined,
+                        }}
+                      >
+                        <td>#{inv.id}</td>
+                        <td>
+                          <strong className="invoice-id">{inv.so_hoa_don}</strong>
+                        </td>
+                        <td>
+                          <strong>{ncc ? ncc.ten : `NCC #${inv.nha_cung_cap_id}`}</strong>
+                        </td>
+                        <td>
+                          <span style={{ whiteSpace: 'nowrap' }}>{inv.mst_ncc || ncc?.mst || '—'}</span>
+                        </td>
+                        <td>
+                          <span>{po ? po.so_po : `PO #${inv.po_id}`}</span>
+                        </td>
+                        <td>
+                          {inv.mat_hang ? (
+                            inv.mat_hang.split(', ').map((item, idx) => (
+                              <div key={idx} style={{ fontWeight: 600, lineHeight: 1.4 }}>{item}</div>
+                            ))
+                          ) : '—'}
+                        </td>
+                        <td>{inv.ngay_lap}</td>
+                        <td style={{ maxWidth: 160 }}>
+                          <span
+                            title={inv.ma_cqt || ''}
+                            style={{
+                              display: 'block',
+                              maxWidth: 160,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {inv.ma_cqt || '—'}
+                          </span>
+                        </td>
+                        <td className="amount-cell">
+                          <strong>{Number(inv.tong_thanh_toan).toLocaleString('vi-VN')}</strong>
+                          {po &&
+                            Number(inv.tong_so_luong || 0) > 0 &&
+                            Number(po.tong_so_luong_dat || 0) > Number(inv.tong_so_luong || 0) && (
+                              <small style={{ display: 'block', color: '#64748b', fontWeight: 500 }}>
+                                SL HĐ: {Number(inv.tong_so_luong).toLocaleString('vi-VN')}/{Number(po.tong_so_luong_dat).toLocaleString('vi-VN')}
+                              </small>
+                            )}
+                        </td>
+                        <td>
+                          <span className={`status-pill ${st.tone}`}>{st.label}</span>
+                        </td>
+                      </tr>
+                    )
+                  }
+
+                  const isAnySelected = items.some((i) => i.id === selectedInvoice?.id)
+                  const totalGroupAmt = items.reduce((s, i) => s + Number(i.tong_thanh_toan || 0), 0)
+                  const totalGroupSl = items.reduce((s, i) => s + Number(i.tong_so_luong || 0), 0)
+                  const allReconciled = items.every((i) => i.trang_thai === 'RECONCILED')
+                  const allMatchedOrRec = items.every((i) => i.trang_thai === 'MATCHED' || i.trang_thai === 'RECONCILED')
+                  const anyUnmatched = items.some((i) => i.trang_thai === 'CHUA_DOI_SOAT')
+                  const anyMismatch = items.some((i) => i.trang_thai === 'MISMATCH')
+                  const anyValidBatch = items.some((i) => ['PARTIAL', 'MATCHED', 'RECONCILED'].includes(i.trang_thai))
+                  const isWaitingGrn =
+                    anyMismatch &&
+                    anyValidBatch &&
+                    po &&
+                    Number(po.tong_so_luong_dat || 0) > 0 &&
+                    totalGroupSl <= Number(po.tong_so_luong_dat || 0)
+                  const summarySt = allReconciled
+                    ? { label: `Đã đối soát (${items.length} đợt)`, tone: 'success' }
+                    : allMatchedOrRec
+                    ? { label: `Khớp (${items.length} đợt)`, tone: 'success' }
+                    : isWaitingGrn
+                    ? { label: 'Khớp một phần (Chờ kho đợt sau)', tone: 'warning' }
+                    : anyMismatch
+                    ? { label: 'Có đợt lệch', tone: 'danger' }
+                    : anyUnmatched
+                    ? { label: 'Chưa đối soát đủ', tone: 'info' }
+                    : { label: 'Khớp một phần', tone: 'warning' }
+                  const standardCode = po ? `HD-${po.so_po}` : `HD-PO#${first.po_id}`
+
                   return (
                     <tr
-                      key={inv.id}
-                      onClick={() => viewDetail(inv.id)}
+                      key={entry.key}
+                      onClick={() => {
+                        const target = items.some((i) => i.id === selectedInvoice?.id)
+                          ? selectedInvoice.id
+                          : items[items.length - 1].id
+                        viewDetail(target)
+                      }}
                       style={{
                         cursor: 'pointer',
-                        background: isSelected ? '#f0f7ff' : undefined,
+                        background: isAnySelected ? '#f0f7ff' : undefined,
                       }}
                     >
-                      <td>#{inv.id}</td>
-                      <td>
-                        <strong className="invoice-id">{inv.so_hoa_don}</strong>
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 24, fontWeight: 700, color: '#334155' }}>{items.length} đợt</div>
+                        <div style={{ borderTop: '1px dashed #e2e8f0', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it) => (
+                            <div key={it.id} style={{ fontSize: 12, color: '#64748b', lineHeight: '20px' }}>#{it.id}</div>
+                          ))}
+                        </div>
                       </td>
-                      <td>
-                        <strong>{ncc ? ncc.ten : `NCC #${inv.nha_cung_cap_id}`}</strong>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 24, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <strong className="invoice-id">{standardCode}</strong>
+                          <span style={{ fontSize: 11, color: '#475569', background: '#e2e8f0', padding: '1px 6px', fontWeight: 600 }}>
+                            Gộp {items.length} đợt
+                          </span>
+                        </div>
+                        <div style={{ borderTop: '1px dashed #cbd5e1', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it, idx) => {
+                            const activeSub = selectedInvoice?.id === it.id
+                            return (
+                              <div
+                                key={it.id}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  viewDetail(it.id)
+                                }}
+                                style={{
+                                  fontSize: 12.5,
+                                  lineHeight: '20px',
+                                  paddingLeft: 8,
+                                  borderLeft: `3px solid ${activeSub ? '#2563eb' : '#cbd5e1'}`,
+                                  color: activeSub ? '#1d4ed8' : '#334155',
+                                  fontWeight: activeSub ? 700 : 500,
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title="Bấm để xem chi tiết chứng từ gốc của đợt này"
+                              >
+                                Đợt {idx + 1}: <span className="invoice-id">{it.so_hoa_don}</span>
+                              </div>
+                            )
+                          })}
+                        </div>
                       </td>
-                      <td>
-                        <span style={{ whiteSpace: 'nowrap' }}>{inv.mst_ncc || ncc?.mst || '—'}</span>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <strong>{ncc ? ncc.ten : `NCC #${first.nha_cung_cap_id}`}</strong>
                       </td>
-                      <td>
-                        <span>{po ? po.so_po : `PO #${inv.po_id}`}</span>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <span style={{ whiteSpace: 'nowrap' }}>{first.mst_ncc || ncc?.mst || '—'}</span>
                       </td>
-                      <td>
-                        {inv.mat_hang ? (
-                          inv.mat_hang.split(', ').map((item, idx) => (
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <strong>{po ? po.so_po : `PO #${first.po_id}`}</strong>
+                      </td>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        {first.mat_hang ? (
+                          first.mat_hang.split(', ').map((item, idx) => (
                             <div key={idx} style={{ fontWeight: 600, lineHeight: 1.4 }}>{item}</div>
                           ))
                         ) : '—'}
                       </td>
-                      <td>{inv.ngay_lap}</td>
-                      <td style={{ maxWidth: 160 }}>
-                        <span
-                          title={inv.ma_cqt || ''}
-                          style={{
-                            display: 'block',
-                            maxWidth: 160,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {inv.ma_cqt || '—'}
-                        </span>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 24, fontSize: 12.5, color: '#64748b' }}>Theo từng đợt</div>
+                        <div style={{ borderTop: '1px dashed #e2e8f0', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it) => (
+                            <div key={it.id} style={{ fontSize: 12, lineHeight: '20px', whiteSpace: 'nowrap' }}>{it.ngay_lap}</div>
+                          ))}
+                        </div>
                       </td>
-                      <td className="amount-cell">
-                        {Number(inv.tong_thanh_toan).toLocaleString('vi-VN')}
+
+                      <td style={{ maxWidth: 160, verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 24, fontSize: 12, color: '#64748b' }}>{items.length} mã CQT</div>
+                        <div style={{ borderTop: '1px dashed #e2e8f0', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it) => (
+                            <span
+                              key={it.id}
+                              title={it.ma_cqt || ''}
+                              style={{
+                                display: 'block',
+                                maxWidth: 160,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                fontSize: 12,
+                                lineHeight: '20px',
+                              }}
+                            >
+                              {it.ma_cqt || '—'}
+                            </span>
+                          ))}
+                        </div>
                       </td>
-                      <td>
-                        <span className={`status-pill ${st.tone}`}>{st.label}</span>
+
+                      <td className="amount-cell" style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 24 }}>
+                          <strong style={{ fontSize: 14 }}>{totalGroupAmt.toLocaleString('vi-VN')}</strong>
+                          {po && Number(po.tong_so_luong_dat || 0) > 0 && (
+                            <small style={{ display: 'block', color: '#15803d', fontWeight: 600 }}>
+                              Tổng SL: {totalGroupSl.toLocaleString('vi-VN')}/{Number(po.tong_so_luong_dat).toLocaleString('vi-VN')}
+                            </small>
+                          )}
+                        </div>
+                        <div style={{ borderTop: '1px dashed #e2e8f0', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it, idx) => (
+                            <div key={it.id} style={{ fontSize: 12, color: '#475569', lineHeight: '20px', whiteSpace: 'nowrap' }}>
+                              Đợt {idx + 1}: {Number(it.tong_thanh_toan || 0).toLocaleString('vi-VN')}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+
+                      <td style={{ verticalAlign: 'top' }}>
+                        <div style={{ minHeight: 24 }}>
+                          <span className={`status-pill ${summarySt.tone}`}>{summarySt.label}</span>
+                        </div>
+                        <div style={{ borderTop: '1px dashed #e2e8f0', marginTop: 6, paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {items.map((it) => {
+                            const subSt = TRANG_THAI_HD[it.trang_thai] || { label: it.trang_thai, tone: 'info' }
+                            return (
+                              <div key={it.id} style={{ fontSize: 11.5, lineHeight: '20px', color: '#475569', whiteSpace: 'nowrap' }}>
+                                {subSt.label}
+                              </div>
+                            )
+                          })}
+                        </div>
                       </td>
                     </tr>
                   )
@@ -548,6 +834,39 @@ export default function InvoicesPage() {
               </span>
             </div>
           </div>
+
+          {activeBatchSiblings.length > 1 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                marginBottom: 14,
+                padding: '8px 12px',
+                background: '#eff6ff',
+                border: '1px solid #bfdbfe',
+              }}
+            >
+              <strong style={{ fontSize: 12.5, color: '#1e3a8a', marginRight: 4 }}>
+                Các đợt hóa đơn của {poMap[selectedInvoice.po_id]?.so_po || `PO #${selectedInvoice.po_id}`}:
+              </strong>
+              {activeBatchSiblings.map((sib, idx) => {
+                const isCurr = sib.id === selectedInvoice.id
+                return (
+                  <button
+                    key={sib.id}
+                    type="button"
+                    className={`button ${isCurr ? 'button-primary' : 'button-secondary'}`}
+                    style={{ height: 30, padding: '0 12px', fontSize: 12.5 }}
+                    onClick={() => viewDetail(sib.id)}
+                  >
+                    Đợt {idx + 1}: {sib.so_hoa_don} ({Number(sib.tong_thanh_toan || 0).toLocaleString('vi-VN')} ₫)
+                  </button>
+                )
+              })}
+            </div>
+          )}
 
           <div
             style={{
@@ -640,12 +959,27 @@ export default function InvoicesPage() {
             </div>
             <div>
               <span className="muted-cell" style={{ display: 'block', marginBottom: 2 }}>
-                Tổng thanh toán
+                Tổng thanh toán (HĐ này)
               </span>
               <strong style={{ color: '#0f172a', fontSize: 16 }}>
                 {Number(selectedInvoice.tong_thanh_toan || 0).toLocaleString('vi-VN')} ₫
               </strong>
             </div>
+            {selectedInvoice.tien_do_thanh_toan_po?.po_id && (
+              <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', padding: '8px 12px' }}>
+                <span style={{ display: 'block', marginBottom: 2, fontSize: 12, color: '#166534', fontWeight: 600 }}>
+                  Phải trả theo Thực nhận Kho của PO (gồm VAT)
+                </span>
+                <strong style={{ color: '#15803d', fontSize: 16 }}>
+                  {Number(selectedInvoice.tien_do_thanh_toan_po.muc_phai_tra_theo_kho || 0).toLocaleString('vi-VN')} ₫
+                </strong>
+                <small style={{ display: 'block', color: '#166534' }}>
+                  Nhận đạt: {Number(selectedInvoice.tien_do_thanh_toan_po.tong_so_luong_kho_dat || 0).toLocaleString('vi-VN')}/
+                  {Number(selectedInvoice.tien_do_thanh_toan_po.tong_so_luong_po || 0).toLocaleString('vi-VN')}
+                  {' • '}Lũy kế HĐ hợp lệ: {Number(selectedInvoice.tien_do_thanh_toan_po.tong_hoa_don_hop_le || 0).toLocaleString('vi-VN')} ₫
+                </small>
+              </div>
+            )}
           </div>
 
           <h3>Danh sách Dòng mặt hàng trên Hóa đơn</h3>

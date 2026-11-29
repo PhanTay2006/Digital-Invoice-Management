@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch, DEFAULT_COMPANY_INFO, verifyCompanyBuyer } from '../../../services/api'
 import { useAuth } from '../../../contexts/AuthContext'
 import { validateGrnForm } from '../../../utils/validation'
@@ -7,6 +7,8 @@ export default function GoodsReceiptsPage() {
   const { user } = useAuth()
   const [grns, setGrns] = useState([])
   const [pos, setPos] = useState([])
+  const [filterStatus, setFilterStatus] = useState('')
+  const [sortBy, setSortBy] = useState('date_desc')
   const [selectedGrn, setSelectedGrn] = useState(null)
   const [msg, setMsg] = useState(null)
 
@@ -45,7 +47,28 @@ export default function GoodsReceiptsPage() {
   }
 
   const canCreate = ['THU_KHO', 'TOAN_QUYEN'].includes(user?.vai_tro)
+  const canDelete = ['THU_KHO', 'QUAN_TRI', 'TOAN_QUYEN'].includes(user?.vai_tro)
   const poMap = Object.fromEntries(pos.map((p) => [String(p.id), p]))
+
+  async function handleDeleteGrn(grn) {
+    if (!window.confirm(`Bạn có chắc muốn xóa Phiếu nhập kho "${grn.so_phieu}" (#${grn.id}) thuộc ${grn.so_po || `PO #${grn.po_id}`}?`)) {
+      return
+    }
+    setMsg(null)
+    try {
+      const res = await apiFetch(`/phieu-kho/${grn.id}`, { method: 'DELETE' })
+      setMsg({
+        type: 'success',
+        text: `Đã xóa Phiếu nhập kho ${res.so_phieu} (#${res.deleted_id}) và cập nhật lại trạng thái đơn hàng PO (${res.po_trang_thai})!`,
+      })
+      if (selectedGrn?.id === grn.id) {
+        setSelectedGrn(null)
+      }
+      await loadData()
+    } catch (err) {
+      setMsg({ type: 'error', text: err.message })
+    }
+  }
 
   async function viewDetail(id) {
     try {
@@ -338,6 +361,40 @@ export default function GoodsReceiptsPage() {
   const tongFormTuChoi = dongKho.reduce((s, d) => s + (Number(d.so_tu_choi) || 0), 0)
   const tongFormGiaTri = dongKho.reduce((s, d) => s + (Number(d.so_dat) || 0) * (Number(d.don_gia) || 0), 0)
 
+  const displayedGrns = useMemo(() => {
+    const statusOrderPending = { PARTIAL: 0, CONFIRMED: 1 }
+    const statusOrderDone = { CONFIRMED: 0, PARTIAL: 1 }
+    const filtered = filterStatus ? grns.filter((g) => g.trang_thai === filterStatus) : [...grns]
+    filtered.sort((a, b) => {
+      if (sortBy === 'status_pending') {
+        const diff = (statusOrderPending[a.trang_thai] ?? 9) - (statusOrderPending[b.trang_thai] ?? 9)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'status_done') {
+        const diff = (statusOrderDone[a.trang_thai] ?? 9) - (statusOrderDone[b.trang_thai] ?? 9)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'date_asc') {
+        const cmp = String(a.ngay_nhap || '').localeCompare(String(b.ngay_nhap || ''))
+        if (cmp !== 0) return cmp
+        return Number(a.id) - Number(b.id)
+      } else if (sortBy === 'amount_desc') {
+        const diff = Number(b.tong_gia_tri || 0) - Number(a.tong_gia_tri || 0)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'amount_asc') {
+        const diff = Number(a.tong_gia_tri || 0) - Number(b.tong_gia_tri || 0)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'supplier_asc') {
+        const cmp = String(a.ten_ncc || '').localeCompare(String(b.ten_ncc || ''), 'vi')
+        if (cmp !== 0) return cmp
+      } else if (sortBy === 'code_asc') {
+        return String(a.so_phieu || '').localeCompare(String(b.so_phieu || ''), 'vi', { numeric: true })
+      }
+      const cmpDate = String(b.ngay_nhap || '').localeCompare(String(a.ngay_nhap || ''))
+      if (cmpDate !== 0) return cmpDate
+      return Number(b.id) - Number(a.id)
+    })
+    return filtered
+  }, [grns, filterStatus, sortBy])
+
   return (
     <section className="module-page">
       <div className="page-heading">
@@ -345,6 +402,31 @@ export default function GoodsReceiptsPage() {
           <h1>Quản lý Phiếu nhập kho (GRN)</h1>
         </div>
         <div className="heading-actions" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <select
+            className="period-select"
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value)}
+          >
+            <option value="">Tất cả trạng thái</option>
+            <option value="PARTIAL">Nhập một phần</option>
+            <option value="CONFIRMED">Đủ hàng</option>
+          </select>
+
+          <select
+            className="period-select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+          >
+            <option value="date_desc">Sắp xếp: Ngày nhập mới nhất</option>
+            <option value="date_asc">Sắp xếp: Ngày nhập cũ nhất</option>
+            <option value="status_pending">Sắp xếp: Trạng thái (Nhập một phần → Đủ hàng)</option>
+            <option value="status_done">Sắp xếp: Trạng thái (Đủ hàng → Nhập một phần)</option>
+            <option value="amount_desc">Sắp xếp: Tổng giá trị cao → thấp</option>
+            <option value="amount_asc">Sắp xếp: Tổng giá trị thấp → cao</option>
+            <option value="supplier_asc">Sắp xếp: Nhà cung cấp A → Z</option>
+            <option value="code_asc">Sắp xếp: Số phiếu A → Z</option>
+          </select>
+
           <button className="button button-secondary" type="button" onClick={loadData}>
             ↻ Làm mới
           </button>
@@ -400,7 +482,10 @@ export default function GoodsReceiptsPage() {
       <div className="panel" style={{ marginBottom: 20 }}>
         <div className="panel-heading">
           <div>
-            <h2>Danh sách Phiếu nhập kho ({grns.length})</h2>
+            <h2>
+              Danh sách Phiếu nhập kho ({displayedGrns.length}
+              {displayedGrns.length !== grns.length ? ` / ${grns.length}` : ''})
+            </h2>
           </div>
         </div>
         <div className="table-wrap">
@@ -417,17 +502,18 @@ export default function GoodsReceiptsPage() {
                 <th>TỔNG GIÁ TRỊ ĐẠT (₫)</th>
                 <th>NGÀY NHẬP</th>
                 <th>TRẠNG THÁI</th>
+                {canDelete && <th style={{ textAlign: 'center' }}>THAO TÁC</th>}
               </tr>
             </thead>
             <tbody>
-              {grns.length === 0 ? (
+              {displayedGrns.length === 0 ? (
                 <tr>
-                  <td colSpan="10" style={{ textAlign: 'center', padding: '24px' }} className="muted-cell">
-                    Chưa có phiếu nhập kho nào.
+                  <td colSpan={canDelete ? 11 : 10} style={{ textAlign: 'center', padding: '24px' }} className="muted-cell">
+                    Không có phiếu nhập kho nào phù hợp với bộ lọc.
                   </td>
                 </tr>
               ) : (
-                grns.map((g) => {
+                displayedGrns.map((g) => {
                   const isSelected = selectedGrn?.id === g.id
                   const ktCty = verifyCompanyBuyer(g.ten_don_vi, g.mst_don_vi, companyInfo)
                   const rawItems = Array.isArray(g.dong_tom_tat) && g.dong_tom_tat.length > 0
@@ -538,6 +624,18 @@ export default function GoodsReceiptsPage() {
                           {g.trang_thai === 'CONFIRMED' ? 'Đủ hàng' : 'Nhập một phần'}
                         </span>
                       </td>
+                      {canDelete && (
+                        <td onClick={(e) => e.stopPropagation()} style={{ textAlign: 'center' }}>
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            style={{ height: 28, padding: '0 10px', fontSize: 12, color: '#b91c1c', borderColor: '#fecaca' }}
+                            onClick={() => handleDeleteGrn(g)}
+                          >
+                            ✕ Xóa
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   )
                 })
@@ -1411,7 +1509,7 @@ export default function GoodsReceiptsPage() {
                   Hủy
                 </button>
                 <button type="submit" className="button button-primary">
-                  Xác nhận & Lưu Phiếu nhập kho vào DB
+                  Xác nhận & Lưu Phiếu nhập kho
                 </button>
               </div>
             </form>

@@ -10,6 +10,7 @@ export default function ReportsPage() {
   const [trangThai, setTrangThai] = useState('')
   const [tuNgay, setTuNgay] = useState('')
   const [denNgay, setDenNgay] = useState('')
+  const [sapXep, setSapXep] = useState('ngay_desc')
   const [msg, setMsg] = useState(null)
 
   if (!canExport) {
@@ -33,6 +34,7 @@ export default function ReportsPage() {
     if (trangThai) params.set('trang_thai', trangThai)
     if (tuNgay) params.set('tu_ngay', tuNgay)
     if (denNgay) params.set('den_ngay', denNgay)
+    if (sapXep) params.set('sap_xep', sapXep)
     const qs = params.toString() ? `?${params.toString()}` : ''
 
     try {
@@ -74,16 +76,29 @@ export default function ReportsPage() {
           </div>
         </div>
         <div className="crud-form">
-          <div className="form-group">
-            <label>Trạng thái đối soát</label>
-            <select value={trangThai} onChange={(e) => setTrangThai(e.target.value)}>
-              <option value="">Tất cả trạng thái</option>
-              <option value="CHUA_DOI_SOAT">Chưa đối soát</option>
-              <option value="MATCHED">Khớp</option>
-              <option value="PARTIAL">Khớp một phần</option>
-              <option value="MISMATCH">Lệch</option>
-              <option value="RECONCILED">Đã đối soát</option>
-            </select>
+          <div className="form-row-2">
+            <div className="form-group">
+              <label>Trạng thái đối soát</label>
+              <select value={trangThai} onChange={(e) => setTrangThai(e.target.value)}>
+                <option value="">Tất cả trạng thái</option>
+                <option value="CHUA_DOI_SOAT">Chưa đối soát</option>
+                <option value="MATCHED">Khớp</option>
+                <option value="PARTIAL">Khớp một phần</option>
+                <option value="MISMATCH">Lệch</option>
+                <option value="RECONCILED">Đã đối soát</option>
+              </select>
+            </div>
+            <div className="form-group">
+              <label>Thứ tự sắp xếp trong file xuất</label>
+              <select value={sapXep} onChange={(e) => setSapXep(e.target.value)}>
+                <option value="ngay_desc">Ngày lập: Mới nhất → Cũ nhất</option>
+                <option value="ngay_asc">Ngày lập: Cũ nhất → Mới nhất</option>
+                <option value="tien_desc">Tổng thanh toán: Cao → Thấp</option>
+                <option value="tien_asc">Tổng thanh toán: Thấp → Cao</option>
+                <option value="ncc_asc">Nhà cung cấp: A → Z</option>
+                <option value="trang_thai">Theo trạng thái đối soát</option>
+              </select>
+            </div>
           </div>
           <div className="form-row-2">
             <div className="form-group">

@@ -1,4 +1,5 @@
 """Module doi_soat + duyệt ngoại lệ: Sequence 1 (F-07) và Sequence 2 (F-16)."""
+from decimal import Decimal as D
 import json
 import time
 from typing import Optional
@@ -11,6 +12,108 @@ from ..domain.company import DEFAULT_COMPANY_INFO
 from ..domain.matching import doi_soat, Cau_hinh
 
 router = APIRouter()
+
+
+def _dam_bao_trigger_tr07(c) -> None:
+    """Đảm bảo trigger tr07 cho phép chốt thanh toán cả hóa đơn PARTIAL hợp lệ (giao hàng từng đợt)."""
+    try:
+        with c.begin_nested():
+            c.execute(text("""
+                CREATE OR REPLACE FUNCTION fn_tr07_bao_ve_hoa_don() RETURNS TRIGGER AS $$
+                DECLARE
+                    v_duyet_ngoai_le BOOLEAN;
+                BEGIN
+                    IF TG_OP = 'DELETE' THEN
+                        IF OLD.trang_thai = 'RECONCILED' THEN
+                            RAISE EXCEPTION 'Hóa đơn đã Reconciled không được phép xóa (BR-04)';
+                        END IF;
+                        RETURN OLD;
+                    END IF;
+
+                    IF OLD.trang_thai = 'RECONCILED' THEN
+                        RAISE EXCEPTION 'Hóa đơn đã Reconciled, bị khóa không được sửa (BR-04)';
+                    END IF;
+
+                    IF NEW.trang_thai = 'RECONCILED' AND OLD.trang_thai <> 'RECONCILED' THEN
+                        SELECT EXISTS (
+                            SELECT 1 FROM yeu_cau_duyet_ngoai_le
+                            WHERE hoa_don_id = NEW.id AND trang_thai = 'DUYET'
+                        ) INTO v_duyet_ngoai_le;
+
+                        IF v_duyet_ngoai_le THEN
+                            NEW.theo_ngoai_le := TRUE;
+                        ELSIF OLD.trang_thai NOT IN ('MATCHED', 'PARTIAL') THEN
+                            RAISE EXCEPTION 'Chỉ hóa đơn MATCHED, PARTIAL hợp lệ hoặc đã được duyệt ngoại lệ mới chuyển sang RECONCILED (BR-18)';
+                        END IF;
+                    END IF;
+
+                    RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql;
+            """))
+    except DBAPIError:
+        pass
+
+
+def _tinh_luy_ke_dot_truoc(c, po_id: int, hid: int, dpo: dict, dhd: list[dict]) -> tuple[dict, D]:
+    """Tính số lượng & tổng tiền các hóa đơn hợp lệ đợt trước trên cùng PO.
+    - Luôn cộng các hóa đơn đã RECONCILED (theo_ngoai_le = FALSE).
+    - Nếu có hóa đơn khác đang PARTIAL / MATCHED thuộc diện chia đợt trên cùng PO
+      (tổng SL với hóa đơn hiện tại <= SL đặt PO), cộng luôn để hiển thị đúng lũy kế tiền & lượng.
+    """
+    da_ds_sl: dict[int, D] = {}
+    tien_dot_truoc = D(0)
+
+    other_hds = [dict(r) for r in c.execute(text("""
+        SELECT id, trang_thai, tong_thanh_toan
+        FROM hoa_don
+        WHERE po_id = :p AND id <> :hid
+          AND trang_thai IN ('RECONCILED', 'MATCHED', 'PARTIAL')
+          AND theo_ngoai_le = FALSE
+        ORDER BY ngay_lap ASC, id ASC
+    """), {"p": po_id, "hid": hid}).mappings()]
+
+    if not other_hds:
+        return da_ds_sl, tien_dot_truoc
+
+    other_ids = [r["id"] for r in other_hds]
+    lines_by_hd: dict[int, list[dict]] = {}
+    for lr in c.execute(text("""
+        SELECT hoa_don_id, dong_po_id, so_luong
+        FROM dong_hoa_don
+        WHERE hoa_don_id = ANY(:ids) AND dong_po_id IS NOT NULL
+    """), {"ids": other_ids}).mappings():
+        lines_by_hd.setdefault(lr["hoa_don_id"], []).append(dict(lr))
+
+    curr_sl_by_dp: dict[int, D] = {}
+    for d in dhd:
+        if d.get("dong_po_id") is not None:
+            curr_sl_by_dp[d["dong_po_id"]] = curr_sl_by_dp.get(d["dong_po_id"], D(0)) + D(str(d["so_luong"]))
+
+    for oh in other_hds:
+        oh_lines = lines_by_hd.get(oh["id"], [])
+        if oh["trang_thai"] == "RECONCILED":
+            for ol in oh_lines:
+                dpid = ol["dong_po_id"]
+                da_ds_sl[dpid] = da_ds_sl.get(dpid, D(0)) + D(str(ol["so_luong"]))
+            tien_dot_truoc += D(str(oh["tong_thanh_toan"]))
+        else:
+            # Hóa đơn đợt khác đang PARTIAL / MATCHED (chưa bấm khóa RECONCILED):
+            # chỉ gộp lũy kế nếu tổng SL của nó + lũy kế + HĐ đang xét <= SL đặt trên PO (tránh gộp nhầm HĐ test trùng 100%)
+            fits_split_batch = bool(oh_lines) and all(
+                da_ds_sl.get(ol["dong_po_id"], D(0))
+                + D(str(ol["so_luong"]))
+                + curr_sl_by_dp.get(ol["dong_po_id"], D(0))
+                <= D(str(dpo.get(ol["dong_po_id"], {}).get("so_luong_dat", 0)))
+                for ol in oh_lines
+            )
+            if fits_split_batch:
+                for ol in oh_lines:
+                    dpid = ol["dong_po_id"]
+                    da_ds_sl[dpid] = da_ds_sl.get(dpid, D(0)) + D(str(ol["so_luong"]))
+                tien_dot_truoc += D(str(oh["tong_thanh_toan"]))
+
+    return da_ds_sl, tien_dot_truoc
 
 
 def _lay_cong_ty_doi_soat(c) -> dict:
@@ -56,26 +159,37 @@ def chay_doi_soat(hid: int, u=Depends(can_vai_tro("KE_TOAN_AP"))):
         dpo = {r["id"]: dict(r) for r in c.execute(text("SELECT * FROM dong_po WHERE po_id=:i"), {"i": po["id"]}).mappings()}
         kho = {r[0]: r[1] for r in c.execute(text(
             "SELECT dong_po_id,sum(so_dat) FROM dong_phieu_kho d JOIN phieu_kho p ON p.id=d.phieu_kho_id WHERE p.po_id=:i GROUP BY 1"), {"i": po["id"]})}
-        da_doi_soat = {r[0]: r[1] for r in c.execute(text("""
-            SELECT d.dong_po_id, SUM(d.so_luong)
-            FROM dong_hoa_don d
-            JOIN hoa_don h ON h.id = d.hoa_don_id
-            WHERE h.po_id = :p AND h.id <> :hid AND h.trang_thai = 'RECONCILED' AND d.dong_po_id IS NOT NULL
-            GROUP BY 1
-        """), {"p": po["id"], "hid": hid})}
+        da_doi_soat, tien_da_doi_soat = _tinh_luy_ke_dot_truoc(c, po["id"], hid, dpo, dhd)
         ch = c.execute(text("SELECT * FROM cau_hinh_doi_soat ORDER BY hieu_luc_tu DESC LIMIT 1")).mappings().first()
         if not ch:
             raise HTTPException(409, "Chưa có cấu hình đối soát")
         cong_ty = _lay_cong_ty_doi_soat(c)
         pks = [dict(r) for r in c.execute(text("SELECT id, so_phieu, ten_don_vi, mst_don_vi FROM phieu_kho WHERE po_id=:i"), {"i": po["id"]}).mappings()]
-        r = doi_soat(hd, dhd, po, dpo, kho, Cau_hinh(ch["dung_sai_don_gia_pct"], ch["nguong_lech_lon_pct"], ch["nguong_lech_lon_tien"], ch["han_muc_duyet"]), cong_ty=cong_ty, phieu_kho_list=pks, da_doi_soat_luy_ke=da_doi_soat)
+        r = doi_soat(
+            hd,
+            dhd,
+            po,
+            dpo,
+            kho,
+            Cau_hinh(ch["dung_sai_don_gia_pct"], ch["nguong_lech_lon_pct"], ch["nguong_lech_lon_tien"], ch["han_muc_duyet"]),
+            cong_ty=cong_ty,
+            phieu_kho_list=pks,
+            da_doi_soat_luy_ke=da_doi_soat,
+            tien_da_doi_soat_luy_ke=tien_da_doi_soat,
+        )
         row_lan = c.execute(text("""INSERT INTO lan_doi_soat(hoa_don_id,cau_hinh_id,nguoi_chay_id,ket_qua,lech_lon,muc_lech_tien,chi_tiet_buoc)
             VALUES(:h,:c,:u,:k,:l,:m,CAST(:j AS JSONB)) RETURNING id, thoi_gian"""),
             {"h": hid, "c": ch["id"], "u": u["id"], "k": r["ket_qua"], "l": r["lech_lon"], "m": r["muc_lech_tien"], "j": json.dumps(r["chi_tiet_buoc"])}).mappings().first()
         lid = row_lan["id"]
         thoi_gian_iso = row_lan["thoi_gian"].isoformat() if getattr(row_lan["thoi_gian"], "isoformat", None) else str(row_lan["thoi_gian"])
         c.execute(text("UPDATE hoa_don SET trang_thai=:k WHERE id=:i"), {"k": r["ket_qua"], "i": hid})
-        if r["ket_qua"] == "MISMATCH":
+        if r["ket_qua"] == "MATCHED":
+            # Khi đợt cuối cùng đã khớp đủ toàn bộ PO, nâng các đợt PARTIAL hợp lệ trước đó của cùng PO lên MATCHED
+            c.execute(
+                text("UPDATE hoa_don SET trang_thai='MATCHED' WHERE po_id=:p AND trang_thai='PARTIAL' AND theo_ngoai_le=FALSE"),
+                {"p": po["id"]},
+            )
+        elif r["ket_qua"] == "MISMATCH":
             c.execute(text("INSERT INTO thong_bao(nguoi_nhan_id,hoa_don_id,loai,noi_dung) VALUES(:u,:h,'MISMATCH','Hóa đơn lệch, cần xử lý')"), {"u": u["id"], "h": hid})
     muc_lech_str = str(r["muc_lech_tien"]) if r["muc_lech_tien"] else None
     lan_obj = {
@@ -172,10 +286,21 @@ def chay_doi_soat_hang_loat(b: Optional[BatchDoiSoatIn] = Body(default=None), u=
                 SELECT h.po_id, d.dong_po_id, SUM(d.so_luong) AS tong_da_ds
                 FROM dong_hoa_don d
                 JOIN hoa_don h ON h.id = d.hoa_don_id
-                WHERE h.po_id = ANY(:pids) AND h.trang_thai = 'RECONCILED' AND d.dong_po_id IS NOT NULL
+                WHERE h.po_id = ANY(:pids) AND h.trang_thai = 'RECONCILED' AND h.theo_ngoai_le = FALSE AND d.dong_po_id IS NOT NULL
                 GROUP BY h.po_id, d.dong_po_id
             """), {"pids": po_ids}).mappings():
                 da_ds_by_po.setdefault(r["po_id"], {})[r["dong_po_id"]] = r["tong_da_ds"]
+            tien_ds_by_po = {
+                r["po_id"]: r["tong_tt"]
+                for r in c.execute(text("""
+                    SELECT po_id, COALESCE(SUM(tong_thanh_toan), 0) AS tong_tt
+                    FROM hoa_don
+                    WHERE po_id = ANY(:pids) AND trang_thai = 'RECONCILED' AND theo_ngoai_le = FALSE
+                    GROUP BY po_id
+                """), {"pids": po_ids}).mappings()
+            }
+        else:
+            tien_ds_by_po = {}
 
         counts = {"MATCHED": 0, "PARTIAL": 0, "MISMATCH": 0}
         update_rows = []
@@ -188,11 +313,28 @@ def chay_doi_soat_hang_loat(b: Optional[BatchDoiSoatIn] = Body(default=None), u=
             po = pos_map.get(pid)
             if not po:
                 continue
-            r = doi_soat(hd, dhd_by_hd.get(hid, []), po, dpo_by_po.get(pid, {}), kho_by_po.get(pid, {}), cfg, cong_ty=cong_ty, phieu_kho_list=pk_by_po.get(pid, []), da_doi_soat_luy_ke=da_ds_by_po.get(pid, {}))
+            da_ds_po, tien_ds_po = _tinh_luy_ke_dot_truoc(c, pid, hid, dpo_by_po.get(pid, {}), dhd_by_hd.get(hid, []))
+            r = doi_soat(
+                hd,
+                dhd_by_hd.get(hid, []),
+                po,
+                dpo_by_po.get(pid, {}),
+                kho_by_po.get(pid, {}),
+                cfg,
+                cong_ty=cong_ty,
+                phieu_kho_list=pk_by_po.get(pid, []),
+                da_doi_soat_luy_ke=da_ds_po,
+                tien_da_doi_soat_luy_ke=tien_ds_po,
+            )
             lid = c.execute(text("""INSERT INTO lan_doi_soat(hoa_don_id,cau_hinh_id,nguoi_chay_id,ket_qua,lech_lon,muc_lech_tien,chi_tiet_buoc)
                 VALUES(:h,:c,:u,:k,:l,:m,CAST(:j AS JSONB)) RETURNING id"""),
                 {"h": hid, "c": ch["id"], "u": u["id"], "k": r["ket_qua"], "l": r["lech_lon"], "m": r["muc_lech_tien"], "j": json.dumps(r["chi_tiet_buoc"])}).scalar()
-            update_rows.append({"k": r["ket_qua"], "i": hid})
+            c.execute(text("UPDATE hoa_don SET trang_thai=:k WHERE id=:i"), {"k": r["ket_qua"], "i": hid})
+            if r["ket_qua"] == "MATCHED":
+                c.execute(
+                    text("UPDATE hoa_don SET trang_thai='MATCHED' WHERE po_id=:p AND trang_thai='PARTIAL' AND theo_ngoai_le=FALSE"),
+                    {"p": pid},
+                )
             counts[r["ket_qua"]] = counts.get(r["ket_qua"], 0) + 1
             if r["ket_qua"] == "MISMATCH":
                 notif_rows.append({"u": u["id"], "h": hid})
@@ -204,8 +346,6 @@ def chay_doi_soat_hang_loat(b: Optional[BatchDoiSoatIn] = Body(default=None), u=
                 "muc_lech_tien": str(r["muc_lech_tien"]) if r["muc_lech_tien"] else None,
             })
 
-        if update_rows:
-            c.execute(text("UPDATE hoa_don SET trang_thai=:k WHERE id=:i"), update_rows)
         if notif_rows:
             c.execute(text("INSERT INTO thong_bao(nguoi_nhan_id,hoa_don_id,loai,noi_dung) VALUES(:u,:h,'MISMATCH','Hóa đơn lệch, cần xử lý')"), notif_rows)
 
@@ -292,6 +432,7 @@ def _cap_nhat_trang_thai_po_dich_vu(c, po_id: int) -> None:
 def xac_nhan_reconciled(hid: int, u=Depends(can_vai_tro("KE_TOAN_AP"))):
     with engine.begin() as c:
         phien(c, u["id"])
+        _dam_bao_trigger_tr07(c)
         hd = c.execute(text("SELECT * FROM hoa_don WHERE id=:i FOR UPDATE"), {"i": hid}).mappings().first()
         if not hd:
             raise HTTPException(404, "Không có hóa đơn")

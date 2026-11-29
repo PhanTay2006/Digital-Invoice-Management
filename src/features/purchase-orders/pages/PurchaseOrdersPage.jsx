@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { apiFetch, DEFAULT_COMPANY_INFO } from '../../../services/api'
 import { useAuth } from '../../../contexts/AuthContext'
 import CurrencyInput from '../../../components/common/CurrencyInput'
@@ -25,6 +25,7 @@ export default function PurchaseOrdersPage() {
   const [suppliers, setSuppliers] = useState([])
   const [companyInfo, setCompanyInfo] = useState({ ...DEFAULT_COMPANY_INFO })
   const [filterStatus, setFilterStatus] = useState('')
+  const [sortBy, setSortBy] = useState('date_desc')
   const [selectedPo, setSelectedPo] = useState(null)
   const [loading, setLoading] = useState(true)
   const [msg, setMsg] = useState(null)
@@ -188,7 +189,43 @@ export default function PurchaseOrdersPage() {
     }
   }
 
-  const filteredPos = filterStatus ? pos.filter((p) => p.trang_thai === filterStatus) : pos
+  const displayedPos = useMemo(() => {
+    const base = filterStatus ? pos.filter((p) => p.trang_thai === filterStatus) : [...pos]
+    const openOrder = { OPEN: 0, PARTIALLY_RECEIVED: 1, CLOSED: 2, CANCELLED: 3 }
+    const closedOrder = { CLOSED: 0, PARTIALLY_RECEIVED: 1, OPEN: 2, CANCELLED: 3 }
+
+    base.sort((a, b) => {
+      if (sortBy === 'date_asc') {
+        return String(a.ngay_dat || '').localeCompare(String(b.ngay_dat || '')) || Number(a.id) - Number(b.id)
+      }
+      if (sortBy === 'status_open') {
+        const diff = (openOrder[a.trang_thai] ?? 9) - (openOrder[b.trang_thai] ?? 9)
+        if (diff !== 0) return diff
+        return String(b.ngay_dat || '').localeCompare(String(a.ngay_dat || '')) || Number(b.id) - Number(a.id)
+      }
+      if (sortBy === 'status_closed') {
+        const diff = (closedOrder[a.trang_thai] ?? 9) - (closedOrder[b.trang_thai] ?? 9)
+        if (diff !== 0) return diff
+        return String(b.ngay_dat || '').localeCompare(String(a.ngay_dat || '')) || Number(b.id) - Number(a.id)
+      }
+      if (sortBy === 'amount_desc') {
+        return Number(b.tong_tien || 0) - Number(a.tong_tien || 0) || Number(b.id) - Number(a.id)
+      }
+      if (sortBy === 'amount_asc') {
+        return Number(a.tong_tien || 0) - Number(b.tong_tien || 0) || Number(a.id) - Number(b.id)
+      }
+      if (sortBy === 'supplier_asc') {
+        return String(a.ten_ncc || '').localeCompare(String(b.ten_ncc || ''), 'vi') || Number(b.id) - Number(a.id)
+      }
+      if (sortBy === 'code_asc') {
+        return String(a.so_po || '').localeCompare(String(b.so_po || ''), 'vi', { numeric: true })
+      }
+      // default: date_desc
+      return String(b.ngay_dat || '').localeCompare(String(a.ngay_dat || '')) || Number(b.id) - Number(a.id)
+    })
+
+    return base
+  }, [pos, filterStatus, sortBy])
 
   return (
     <section className="module-page">
@@ -207,6 +244,21 @@ export default function PurchaseOrdersPage() {
             <option value="PARTIALLY_RECEIVED">Nhận một phần</option>
             <option value="CLOSED">Đã nhận đủ / Hoàn tất</option>
             <option value="CANCELLED">Đã hủy</option>
+          </select>
+
+          <select
+            className="period-select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+          >
+            <option value="date_desc">Sắp xếp: Ngày đặt mới nhất</option>
+            <option value="date_asc">Sắp xếp: Ngày đặt cũ nhất</option>
+            <option value="status_open">Trạng thái: Đang mở → Hoàn tất</option>
+            <option value="status_closed">Trạng thái: Hoàn tất → Đang mở</option>
+            <option value="amount_desc">Tổng tiền: Cao → Thấp</option>
+            <option value="amount_asc">Tổng tiền: Thấp → Cao</option>
+            <option value="supplier_asc">Nhà cung cấp: A → Z</option>
+            <option value="code_asc">Số PO: A → Z</option>
           </select>
 
           <button className="button button-secondary" type="button" onClick={loadData}>
@@ -245,7 +297,10 @@ export default function PurchaseOrdersPage() {
       <div className="panel" style={{ marginBottom: 20 }}>
         <div className="panel-heading">
           <div>
-            <h2>Danh sách Đơn đặt hàng ({filteredPos.length})</h2>
+            <h2>
+              Danh sách Đơn đặt hàng ({displayedPos.length}
+              {displayedPos.length !== pos.length ? ` / ${pos.length}` : ''})
+            </h2>
           </div>
         </div>
 
@@ -271,14 +326,14 @@ export default function PurchaseOrdersPage() {
                 </tr>
               </thead>
               <tbody>
-                {filteredPos.length === 0 ? (
+                {displayedPos.length === 0 ? (
                   <tr>
                     <td colSpan="10" style={{ textAlign: 'center', padding: '24px' }} className="muted-cell">
                       Không có đơn đặt hàng nào phù hợp với bộ lọc.
                     </td>
                   </tr>
                 ) : (
-                  filteredPos.map((po) => {
+                  displayedPos.map((po) => {
                     const st = getPoStatusMeta(po)
                     const isSelected = selectedPo?.id === po.id
                     const rawItems =
@@ -475,12 +530,35 @@ export default function PurchaseOrdersPage() {
 
                   <div>
                     <span className="muted-cell" style={{ display: 'block', marginBottom: 2 }}>
-                      Tổng giá trị PO
+                      Tổng giá trị PO (Trước VAT)
                     </span>
                     <strong style={{ color: '#0f172a', fontSize: 16 }}>
                       {Number(selectedPo.tong_tien || 0).toLocaleString('vi-VN')} ₫
                     </strong>
+                    {selectedPo.tien_do_thanh_toan?.tong_po_gom_vat != null && (
+                      <small style={{ display: 'block', color: '#64748b' }}>
+                        Gồm VAT ({selectedPo.tien_do_thanh_toan.ty_le_vat_pct}%): {Number(selectedPo.tien_do_thanh_toan.tong_po_gom_vat).toLocaleString('vi-VN')} ₫
+                      </small>
+                    )}
                   </div>
+
+                  {selectedPo.tien_do_thanh_toan && (
+                    <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', padding: '8px 12px' }}>
+                      <span style={{ display: 'block', marginBottom: 2, fontSize: 12, color: '#166534', fontWeight: 600 }}>
+                        Phải trả theo Thực nhận Kho (gồm VAT)
+                      </span>
+                      <strong style={{ color: '#15803d', fontSize: 16 }}>
+                        {Number(selectedPo.tien_do_thanh_toan.muc_phai_tra_theo_kho || 0).toLocaleString('vi-VN')} ₫
+                      </strong>
+                      <small style={{ display: 'block', color: '#166534' }}>
+                        Đạt kho: {Number(selectedPo.tien_do_thanh_toan.tong_so_luong_kho_dat || 0).toLocaleString('vi-VN')}/{tongSlDat.toLocaleString('vi-VN')}
+                        {selectedPo.tien_do_thanh_toan.tong_so_luong_tu_choi > 0
+                          ? ` (Hỏng: ${Number(selectedPo.tien_do_thanh_toan.tong_so_luong_tu_choi).toLocaleString('vi-VN')})`
+                          : ''}
+                        {' • '}Đã lên HĐ: {Number(selectedPo.tien_do_thanh_toan.tong_hoa_don_hop_le || 0).toLocaleString('vi-VN')} ₫
+                      </small>
+                    </div>
+                  )}
                 </div>
 
                 <h3>Danh sách Dòng mặt hàng trên Đơn đặt hàng</h3>
@@ -491,8 +569,9 @@ export default function PurchaseOrdersPage() {
                         <th>STT</th>
                         <th>SẢN PHẨM / MẶT HÀNG</th>
                         <th>SỐ LƯỢNG ĐẶT</th>
+                        <th>THỰC NHẬN ĐẠT KHO</th>
                         <th>ĐƠN GIÁ (₫)</th>
-                        <th>THÀNH TIỀN (₫)</th>
+                        <th>THÀNH TIỀN ĐẶT (₫)</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -510,6 +589,22 @@ export default function PurchaseOrdersPage() {
                           <td>
                             <strong>{Number(d.so_luong_dat).toLocaleString('vi-VN')}</strong>
                           </td>
+                          <td>
+                            {selectedPo.loai_po === 'DICH_VU' ? (
+                              <span className="muted-cell">Dịch vụ (không qua kho)</span>
+                            ) : (
+                              <div>
+                                <strong style={{ color: Number(d.so_luong_kho_dat || 0) >= Number(d.so_luong_dat) ? '#15803d' : '#b45309' }}>
+                                  {Number(d.so_luong_kho_dat || 0).toLocaleString('vi-VN')} / {Number(d.so_luong_dat).toLocaleString('vi-VN')}
+                                </strong>
+                                {Number(d.so_luong_tu_choi || 0) > 0 && (
+                                  <small style={{ display: 'block', color: '#b91c1c' }}>
+                                    Từ chối hỏng: {Number(d.so_luong_tu_choi).toLocaleString('vi-VN')}
+                                  </small>
+                                )}
+                              </div>
+                            )}
+                          </td>
                           <td className="amount-cell">{Number(d.don_gia).toLocaleString('vi-VN')}</td>
                           <td className="amount-cell">
                             {(Number(d.so_luong_dat) * Number(d.don_gia)).toLocaleString('vi-VN')}
@@ -521,6 +616,11 @@ export default function PurchaseOrdersPage() {
                       <tr style={{ background: '#f8fafc', fontWeight: 700 }}>
                         <td colSpan="2">TỔNG CỘNG ({lines.length} loại sản phẩm)</td>
                         <td>{tongSlDat.toLocaleString('vi-VN')}</td>
+                        <td>
+                          {selectedPo.loai_po === 'DICH_VU'
+                            ? '—'
+                            : Number(selectedPo.tien_do_thanh_toan?.tong_so_luong_kho_dat || 0).toLocaleString('vi-VN')}
+                        </td>
                         <td>—</td>
                         <td className="amount-cell" style={{ color: '#2563eb' }}>
                           {Number(selectedPo.tong_tien || 0).toLocaleString('vi-VN')} ₫

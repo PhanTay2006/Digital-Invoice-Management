@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../../../services/api'
 import { useAuth } from '../../../contexts/AuthContext'
 
@@ -21,6 +21,11 @@ export default function ExceptionsPage() {
   const [invoices, setInvoices] = useState([])
   const [selectedDispute, setSelectedDispute] = useState(null)
   const [msg, setMsg] = useState(null)
+
+  const [disputeStatusFilter, setDisputeStatusFilter] = useState('')
+  const [disputeSort, setDisputeSort] = useState('newest')
+  const [approvalStatusFilter, setApprovalStatusFilter] = useState('')
+  const [approvalSort, setApprovalSort] = useState('status_pending')
 
   const [hoaDonId, setHoaDonId] = useState('')
   const [lyDoMo, setLyDoMo] = useState('')
@@ -137,6 +142,54 @@ export default function ExceptionsPage() {
     }
   }
 
+  const displayedDisputes = useMemo(() => {
+    const base = disputeStatusFilter
+      ? disputes.filter((tc) => tc.trang_thai === disputeStatusFilter)
+      : [...disputes]
+    const openOrder = { OPEN: 0, IN_PROGRESS: 1, RESOLVED: 2 }
+    const resolvedOrder = { RESOLVED: 0, IN_PROGRESS: 1, OPEN: 2 }
+
+    base.sort((a, b) => {
+      if (disputeSort === 'oldest') return Number(a.id) - Number(b.id)
+      if (disputeSort === 'status_open') {
+        const diff = (openOrder[a.trang_thai] ?? 9) - (openOrder[b.trang_thai] ?? 9)
+        return diff !== 0 ? diff : Number(b.id) - Number(a.id)
+      }
+      if (disputeSort === 'status_resolved') {
+        const diff = (resolvedOrder[a.trang_thai] ?? 9) - (resolvedOrder[b.trang_thai] ?? 9)
+        return diff !== 0 ? diff : Number(b.id) - Number(a.id)
+      }
+      if (disputeSort === 'invoice_asc') {
+        return String(a.so_hoa_don || '').localeCompare(String(b.so_hoa_don || ''), 'vi', { numeric: true })
+      }
+      // default: newest
+      return Number(b.id) - Number(a.id)
+    })
+    return base
+  }, [disputes, disputeStatusFilter, disputeSort])
+
+  const displayedApprovals = useMemo(() => {
+    const base = approvalStatusFilter
+      ? approvals.filter((y) => y.trang_thai === approvalStatusFilter)
+      : [...approvals]
+    const pendingOrder = { CHO_DUYET: 0, DUYET: 1, TU_CHOI: 2 }
+
+    base.sort((a, b) => {
+      if (approvalSort === 'newest') return Number(b.id) - Number(a.id)
+      if (approvalSort === 'oldest') return Number(a.id) - Number(b.id)
+      if (approvalSort === 'diff_desc') {
+        return Math.abs(Number(b.muc_lech_tien || 0)) - Math.abs(Number(a.muc_lech_tien || 0)) || Number(b.id) - Number(a.id)
+      }
+      if (approvalSort === 'diff_asc') {
+        return Math.abs(Number(a.muc_lech_tien || 0)) - Math.abs(Number(b.muc_lech_tien || 0)) || Number(a.id) - Number(b.id)
+      }
+      // default: status_pending
+      const diff = (pendingOrder[a.trang_thai] ?? 9) - (pendingOrder[b.trang_thai] ?? 9)
+      return diff !== 0 ? diff : Number(b.id) - Number(a.id)
+    })
+    return base
+  }, [approvals, approvalStatusFilter, approvalSort])
+
   return (
     <section className="module-page">
       <div className="page-heading">
@@ -156,9 +209,35 @@ export default function ExceptionsPage() {
 
       <div className="dashboard-columns">
         <div className="panel">
-          <div className="panel-heading">
+          <div className="panel-heading" style={{ flexWrap: 'wrap', gap: 8 }}>
             <div>
-              <h2>Hồ sơ Tranh chấp ({disputes.length})</h2>
+              <h2>
+                Hồ sơ Tranh chấp ({displayedDisputes.length}
+                {displayedDisputes.length !== disputes.length ? ` / ${disputes.length}` : ''})
+              </h2>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                className="period-select"
+                value={disputeStatusFilter}
+                onChange={(e) => setDisputeStatusFilter(e.target.value)}
+              >
+                <option value="">Tất cả trạng thái</option>
+                <option value="OPEN">Mới mở</option>
+                <option value="IN_PROGRESS">Đang xử lý</option>
+                <option value="RESOLVED">Đã xử lý</option>
+              </select>
+              <select
+                className="period-select"
+                value={disputeSort}
+                onChange={(e) => setDisputeSort(e.target.value)}
+              >
+                <option value="newest">Sắp xếp: Mới tạo nhất</option>
+                <option value="oldest">Sắp xếp: Cũ nhất</option>
+                <option value="status_open">Trạng thái: Cần xử lý trước</option>
+                <option value="status_resolved">Trạng thái: Đã xử lý trước</option>
+                <option value="invoice_asc">Số hóa đơn: A → Z</option>
+              </select>
             </div>
           </div>
 
@@ -174,19 +253,27 @@ export default function ExceptionsPage() {
                 </tr>
               </thead>
               <tbody>
-                {disputes.map((tc) => (
-                  <tr key={tc.id} onClick={() => viewDisputeDetail(tc.id)} style={{ cursor: 'pointer' }}>
-                    <td>#{tc.id}</td>
-                    <td><strong className="invoice-id">{tc.so_hoa_don}</strong></td>
-                    <td>{tc.ten_phu_trach}</td>
-                    <td>{tc.ly_do}</td>
-                    <td>
-                      <span className={`status-pill ${tc.trang_thai === 'RESOLVED' ? 'success' : tc.trang_thai === 'IN_PROGRESS' ? 'warning' : 'danger'}`}>
-                        {TRANG_THAI_TC[tc.trang_thai] || tc.trang_thai}
-                      </span>
+                {displayedDisputes.length === 0 ? (
+                  <tr>
+                    <td colSpan="5" style={{ textAlign: 'center', padding: 20 }} className="muted-cell">
+                      Không có hồ sơ tranh chấp nào phù hợp với bộ lọc.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  displayedDisputes.map((tc) => (
+                    <tr key={tc.id} onClick={() => viewDisputeDetail(tc.id)} style={{ cursor: 'pointer' }}>
+                      <td>#{tc.id}</td>
+                      <td><strong className="invoice-id">{tc.so_hoa_don}</strong></td>
+                      <td>{tc.ten_phu_trach}</td>
+                      <td>{tc.ly_do}</td>
+                      <td>
+                        <span className={`status-pill ${tc.trang_thai === 'RESOLVED' ? 'success' : tc.trang_thai === 'IN_PROGRESS' ? 'warning' : 'danger'}`}>
+                          {TRANG_THAI_TC[tc.trang_thai] || tc.trang_thai}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -268,9 +355,35 @@ export default function ExceptionsPage() {
         </div>
 
         <div className="panel">
-          <div className="panel-heading">
+          <div className="panel-heading" style={{ flexWrap: 'wrap', gap: 8 }}>
             <div>
-              <h2>Yêu cầu Duyệt Ngoại lệ Lệch lớn ({approvals.length})</h2>
+              <h2>
+                Yêu cầu Duyệt Ngoại lệ Lệch lớn ({displayedApprovals.length}
+                {displayedApprovals.length !== approvals.length ? ` / ${approvals.length}` : ''})
+              </h2>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                className="period-select"
+                value={approvalStatusFilter}
+                onChange={(e) => setApprovalStatusFilter(e.target.value)}
+              >
+                <option value="">Tất cả trạng thái</option>
+                <option value="CHO_DUYET">Chờ duyệt</option>
+                <option value="DUYET">Đã duyệt</option>
+                <option value="TU_CHOI">Từ chối</option>
+              </select>
+              <select
+                className="period-select"
+                value={approvalSort}
+                onChange={(e) => setApprovalSort(e.target.value)}
+              >
+                <option value="status_pending">Trạng thái: Chờ duyệt trước</option>
+                <option value="newest">Sắp xếp: Mới gửi nhất</option>
+                <option value="oldest">Sắp xếp: Cũ nhất</option>
+                <option value="diff_desc">Mức lệch: Cao → Thấp</option>
+                <option value="diff_asc">Mức lệch: Thấp → Cao</option>
+              </select>
             </div>
           </div>
 
@@ -298,43 +411,51 @@ export default function ExceptionsPage() {
                 </tr>
               </thead>
               <tbody>
-                {approvals.map((y) => (
-                  <tr key={y.id}>
-                    <td>#{y.id}</td>
-                    <td><strong className="invoice-id">{y.so_hoa_don}</strong></td>
-                    <td className="amount-cell">{Number(y.muc_lech_tien || 0).toLocaleString('vi-VN')}</td>
-                    <td>{y.ly_do}</td>
-                    <td>
-                      <span className={`status-pill ${y.trang_thai === 'DUYET' ? 'success' : y.trang_thai === 'TU_CHOI' ? 'danger' : 'warning'}`}>
-                        {TRANG_THAI_DUYET[y.trang_thai] || y.trang_thai}
-                      </span>
-                    </td>
-                    <td>
-                      {isManager && y.trang_thai === 'CHO_DUYET' ? (
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="button button-primary"
-                            style={{ height: 28, padding: '0 10px' }}
-                            onClick={() => handleManagerDecision(y.id, 'DUYET')}
-                          >
-                            ✓ Duyệt
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-secondary"
-                            style={{ height: 28, padding: '0 10px' }}
-                            onClick={() => handleManagerDecision(y.id, 'TU_CHOI')}
-                          >
-                            ✕ Từ chối
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="muted-cell">{y.ghi_chu_duyet || '—'}</span>
-                      )}
+                {displayedApprovals.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" style={{ textAlign: 'center', padding: 20 }} className="muted-cell">
+                      Không có yêu cầu duyệt ngoại lệ nào phù hợp với bộ lọc.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  displayedApprovals.map((y) => (
+                    <tr key={y.id}>
+                      <td>#{y.id}</td>
+                      <td><strong className="invoice-id">{y.so_hoa_don}</strong></td>
+                      <td className="amount-cell">{Number(y.muc_lech_tien || 0).toLocaleString('vi-VN')}</td>
+                      <td>{y.ly_do}</td>
+                      <td>
+                        <span className={`status-pill ${y.trang_thai === 'DUYET' ? 'success' : y.trang_thai === 'TU_CHOI' ? 'danger' : 'warning'}`}>
+                          {TRANG_THAI_DUYET[y.trang_thai] || y.trang_thai}
+                        </span>
+                      </td>
+                      <td>
+                        {isManager && y.trang_thai === 'CHO_DUYET' ? (
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="button button-primary"
+                              style={{ height: 28, padding: '0 10px' }}
+                              onClick={() => handleManagerDecision(y.id, 'DUYET')}
+                            >
+                              ✓ Duyệt
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-secondary"
+                              style={{ height: 28, padding: '0 10px' }}
+                              onClick={() => handleManagerDecision(y.id, 'TU_CHOI')}
+                            >
+                              ✕ Từ chối
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="muted-cell">{y.ghi_chu_duyet || '—'}</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

@@ -55,7 +55,7 @@ test('E2E chuẩn CNPM: Đăng nhập -> RBAC -> Upload GRN & Invoice (Đúng/Sa
   await page.screenshot({ path: path.join(SHOTS_DIR, '02_grn_upload_preview.png'), fullPage: true })
 
   await page.click('button:has-text("Kiểm tra & Lưu Phiếu kho →")')
-  await page.click('button:has-text("Xác nhận & Lưu Phiếu nhập kho vào DB")')
+  await page.click('button:has-text("Xác nhận & Lưu Phiếu nhập kho")')
   await expect(page.locator('.alert-success')).toContainText(/Đủ hàng|CONFIRMED/)
   await page.screenshot({ path: path.join(SHOTS_DIR, '03_grn_saved_confirmed.png'), fullPage: true })
 
